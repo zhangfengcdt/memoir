@@ -178,15 +178,20 @@ export async function fetchContents(
   return contents
 }
 
-/** Full key → count for the default namespace (deep enough that branch names with dots stay whole). */
-export async function readTaxonomy(host: Host, store: string): Promise<Record<string, number>> {
+/**
+ * Full key → count for the default namespace (deep enough that branch names
+ * with dots stay whole). Null when the CLI fails or times out — a cold start,
+ * or a Stop-hook write holding the store — so the caller can tell a failed
+ * read from an empty store and ask again.
+ */
+export async function readTaxonomy(host: Host, store: string): Promise<Record<string, number> | null> {
   const out = await run(host, [...cli(host, store), 'summarize', '--depth', '8', '-n', 'default'], store)
-  if (!out) return {}
+  if (!out) return null
   try {
     const parsed = JSON.parse(out) as { prefix_counts?: Record<string, Record<string, number>> }
     return parsed.prefix_counts?.['default'] ?? {}
   } catch {
-    return {}
+    return null
   }
 }
 
