@@ -119,6 +119,8 @@ type World = {
   mainMtime: number
   placed: boolean
   cliFails: boolean
+  /** `memoir summarize` fails (a cold start past the timeout, a busy store). */
+  summarizeFails: boolean
   /** A memoir CLI that predates key-level diffs: `diff` answers without `changes`. */
   oldCli: boolean
   /** ISO time of main's latest merge of this branch, when there was one. */
@@ -143,6 +145,7 @@ function world(on: On, overrides: Partial<World> = {}) {
     mainMtime: 500,
     placed: true,
     cliFails: false,
+    summarizeFails: false,
     oldCli: false,
     mergedAt: '',
     afterMerge: '',
@@ -191,7 +194,8 @@ function world(on: On, overrides: Partial<World> = {}) {
       else stdout = JSON.stringify({
         items: keys.map(key => ({ key, found: key in CONTENT, value: { content: CONTENT[key] } })),
       })
-    } else if (argv.includes(' summarize ')) stdout = SUMMARY_JSON
+    } else if (argv.includes(' summarize ') && w.summarizeFails) exitCode = 1
+    else if (argv.includes(' summarize ')) stdout = SUMMARY_JSON
     else if (argv.includes(' diff ') && argv.includes('~1')) {
       const to = e.argv[e.argv.length - 1]!
       stdout = w.oldCli
@@ -447,6 +451,29 @@ test('a content read that fails while the Stop hook is still writing is retried 
   ui = await $.ui.mount(PANE)
   expect(await ui.find({ type: 'Text', text: /content unavailable/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Run make format/ })).toBeDefined()
+})
+
+test('a failed key listing is retried on the next poll even when the store has not moved', async ($, on) => {
+  const { w, clock } = await boot($, on, { summarizeFails: true })
+  let ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'tab-memories' })
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeUndefined()
+
+  // Same fingerprint (no mtime change): the poll must still read again.
+  await ui.unmount()
+  w.summarizeFails = false
+  await clock.advance(3000)
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: '3 memories on main' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
+
+  // A later failure keeps the keys already drawn instead of emptying the list.
+  await ui.unmount()
+  w.summarizeFails = true
+  w.mtime = 3000
+  await clock.advance(3000)
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
 })
 
 test('storeLabel shortens home to ~ and cuts long paths from the left', () => {
