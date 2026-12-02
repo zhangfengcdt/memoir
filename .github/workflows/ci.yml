@@ -171,6 +171,9 @@ jobs:
       run: |
         make codex-plugin-test
 
+    - name: Run Claude Code plugin tests
+      run: make claude-code-plugin-test
+
     - name: Upload prompt harness artifacts
       if: always()
       uses: actions/upload-artifact@v4

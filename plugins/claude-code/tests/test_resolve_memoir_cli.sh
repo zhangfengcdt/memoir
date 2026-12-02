@@ -12,10 +12,28 @@ trap 'rm -rf "$TMP_HOME"' EXIT
 mkdir -p "$TMP_HOME/.local/bin"
 printf '#!/usr/bin/env sh\nexit 0\n' > "$TMP_HOME/.local/bin/uv"
 chmod +x "$TMP_HOME/.local/bin/uv"
+mkdir -p "$TMP_HOME/host-bin"
+printf '#!/usr/bin/env sh\nexit 0\n' > "$TMP_HOME/host-bin/memoir"
+chmod +x "$TMP_HOME/host-bin/memoir"
 
-env -i PATH=/usr/bin:/bin HOME="$TMP_HOME" RESOLVER="$RESOLVER" /bin/bash -c '
+for resolver in \
+  "$RESOLVER" \
+  "$(cd "$TEST_DIR/../../codex/scripts" && pwd)/resolve-memoir-cli.sh"; do
+  env -i PATH="$TMP_HOME/host-bin" HOME="$TMP_HOME" \
+    MEMOIR_EXTRA_PATH_DIRS="$TMP_HOME/.local/bin" RESOLVER="$resolver" \
+    /bin/bash -c '
   set -euo pipefail
   source "$RESOLVER"
+  [[ "$(command -v memoir)" == "$HOME/host-bin/memoir" ]]
+  [[ "${MEMOIR_CMD_ARGV[0]}" == "memoir" ]]
+'
+
+  env -i PATH=/usr/bin:/bin HOME="$TMP_HOME" \
+    MEMOIR_EXTRA_PATH_DIRS="$TMP_HOME/.local/bin" RESOLVER="$resolver" \
+    /bin/bash -c '
+  set -euo pipefail
+  source "$RESOLVER"
+  [[ "$(command -v uv)" == "$HOME/.local/bin/uv" ]]
   [[ "${MEMOIR_CMD_ARGV[0]}" == "uv" ]]
   [[ "${MEMOIR_CMD_ARGV[1]}" == "tool" ]]
   [[ "${MEMOIR_CMD_ARGV[2]}" == "run" ]]
@@ -23,5 +41,6 @@ env -i PATH=/usr/bin:/bin HOME="$TMP_HOME" RESOLVER="$RESOLVER" /bin/bash -c '
   [[ "${MEMOIR_CMD_ARGV[4]}" == "memoir-ai==${MEMOIR_AI_PIN}" ]]
   [[ "${MEMOIR_CMD_ARGV[5]}" == "memoir" ]]
 '
+done
 
-echo "PASS: resolver finds uv in a user bin directory outside the original PATH"
+echo "PASS: both resolvers preserve PATH precedence and find uv in a user bin directory"
