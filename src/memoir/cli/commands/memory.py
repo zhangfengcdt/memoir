@@ -340,6 +340,8 @@ def remember(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if result.error:
+                sys.exit(EXIT_CLASSIFICATION_FAILED)
         else:
             _render_remember_result(ctx, result)
     except Exception as e:

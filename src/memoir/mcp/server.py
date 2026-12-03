@@ -323,6 +323,7 @@ async def remember(
         "reasoning": result.reasoning,
         "commit": result.commit_hash,
         "conflicts": result.conflicts,
+        "error": result.error,
     }
 
 

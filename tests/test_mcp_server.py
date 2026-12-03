@@ -154,6 +154,21 @@ def test_remember_explicit_path_is_llm_free(store):
     assert got["items"][0]["found"] is True
 
 
+def test_remember_failed_classification_reports_error(store, monkeypatch):
+    from memoir.services.memory_service import MemoryService
+
+    class FailingLLM:
+        async def ainvoke(self, *_args, **_kwargs):
+            raise RuntimeError("invalid x-api-key")
+
+    monkeypatch.setattr(MemoryService, "_get_llm", lambda self: FailingLLM())
+
+    res = asyncio.run(S.remember(store, "uses the vim editor", namespace="default"))
+
+    assert res["success"] is False
+    assert "invalid x-api-key" in res["error"]
+
+
 def test_content_of_gates_non_blob_dicts():
     # v2 facet blob → projected; v1 content blob → content; a dict that is not
     # memory-blob-shaped must stringify whole (not collapse to "") so recall
