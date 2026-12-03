@@ -138,6 +138,13 @@ def test_remember_refuses_secret(store):
     assert "Refused" in res.get("error", "")
 
 
+def test_forget_missing_key_reports_not_found(store):
+    res = asyncio.run(S.forget(store, "no.such.key"))
+
+    assert res["success"] is False
+    assert "not found" in res["error"].lower()
+
+
 def test_remember_explicit_path_is_llm_free(store):
     # An explicit path skips classification, so this works without an API key.
     res = asyncio.run(

@@ -99,6 +99,17 @@ class TestMemoryServiceForget:
         # May succeed (delete nothing) or fail (not found)
 
     @pytest.mark.asyncio
+    async def test_forget_missing_key_reports_not_found(self, memory_service):
+        await memory_service.remember("uses vim", path="preferences.tools.editor")
+        before = memory_service._get_current_commit_info()
+
+        result = await memory_service.forget("nonexistent.key")
+
+        assert result.success is False
+        assert "not found" in result.error.lower()
+        assert memory_service._get_current_commit_info() == before
+
+    @pytest.mark.asyncio
     async def test_forget_with_namespace(self, memory_service):
         """Test forget with specific namespace."""
         result = await memory_service.forget("test.key", namespace="custom")

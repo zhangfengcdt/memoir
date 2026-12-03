@@ -328,7 +328,12 @@ async def remember(
 
 async def forget(store_path: str, key: str, namespace: str = "default") -> dict:
     result = await _memory_service(store_path).forget(key, namespace)
-    return {"success": result.success, "key": result.key, "commit": result.commit_hash}
+    return {
+        "success": result.success,
+        "key": result.key,
+        "commit": result.commit_hash,
+        "error": result.error,
+    }
 
 
 def status(store_path: str) -> dict:

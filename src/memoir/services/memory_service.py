@@ -564,6 +564,15 @@ class MemoryService(BaseService):
             store = self._get_store()
             namespace_tuple = self.namespace_to_tuple(namespace)
 
+            if store.get(namespace_tuple, key) is None:
+                return DeleteResult(
+                    success=False,
+                    key=key,
+                    namespace=namespace,
+                    message="",
+                    error=f"Memory not found: {key}",
+                )
+
             # Delete the memory
             store.delete(namespace_tuple, key)
 

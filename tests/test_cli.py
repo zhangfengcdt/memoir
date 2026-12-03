@@ -566,6 +566,20 @@ class TestMemoryCommands:
         result = runner.invoke(cli, ["-s", initialized_store, "recall"])
         assert result.exit_code != 0
 
+    @pytest.mark.parametrize("json_output", [True, False])
+    def test_forget_missing_key_exits_not_found(
+        self, runner, initialized_store, json_output
+    ):
+        """Test 'forget' on a missing key exits 2."""
+        args = ["-s", initialized_store, "forget", "no.such.key", "--force"]
+        if json_output:
+            args = ["--json", *args]
+
+        result = runner.invoke(cli, args)
+
+        assert result.exit_code == 2
+        assert "not found" in result.output.lower()
+
     def test_forget_requires_key(self, runner, initialized_store):
         """Test 'forget' command requires key argument."""
         result = runner.invoke(cli, ["-s", initialized_store, "forget"])
