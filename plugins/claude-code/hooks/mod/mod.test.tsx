@@ -465,7 +465,7 @@ test('a failed key listing is retried on the next poll even when the store has n
   w.summarizeFails = false
   await clock.advance(3000)
   ui = await $.ui.mount(PANE)
-  expect(await ui.find({ type: 'Text', text: '3 memories on main' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^3 memories on main/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
 
   // A later failure keeps the keys already drawn instead of emptying the list.
@@ -600,16 +600,19 @@ test('forgetKey: a key that is already gone counts as forgotten, other failures 
   expect(await forget(5, gone)).toBe(`forget a.b failed: ${gone}`)
 })
 
-test('memories tab (the default): on a branch only the keys that differ from main, removed ones included, filterable', async ($, on) => {
+test('memories tab (the default): on a branch every key, the ones that differ from main first and marked, removed ones included, filterable', async ($, on) => {
   const { w } = await boot($, on, { head: 'ref: refs/heads/feat/x\n' })
   const ui = await $.ui.mount(PANE)
   // Three keys live here; with the one main still holds, three differ.
-  expect(await ui.find({ type: 'Text', text: '3 memories · 3 differ from main' })).toBeDefined()
+  // The header counts `metrics.*` keys too; the summary says how many it leaves out.
+  expect((await ui.find({ type: 'Text', text: /^3 memories · 3 differ from main/ }))?.text).toBe('3 memories · 3 differ from main · 2 metrics keys not listed')
   expect(await ui.find({ type: 'Button', key: 'mem-knowledge.technical.build', text: /^\+ knowledge\.technical\.build/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-knowledge.decisions.architecture', text: /^~ knowledge\.decisions\.architecture/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-preferences.tools.git', text: /^- preferences\.tools\.git.*Prefer rebase/ })).toBeDefined()
-  // Unchanged keys stay out of the branch view.
-  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeUndefined()
+  // Keys inherited from main unchanged are listed too, unmarked, after the ones that differ (#199).
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates', text: /^  workflow\.coding\.gates/ })).toBeDefined()
+  const order = (await ui.findAll({ type: 'Button' })).map(b => b.key).filter(k => k?.startsWith('mem-'))
+  expect(order.indexOf('mem-workflow.coding.gates')).toBeGreaterThan(order.indexOf('mem-preferences.tools.git'))
   expect(await ui.find({ type: 'Button', key: 'mem-metrics.turn.feat/x' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'all', text: 'all branches (off)' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'merge', text: 'merge to main memory' })).toBeDefined()
@@ -680,7 +683,7 @@ test('memories tab on main lists everything; a key shows its value and can be fo
   const { w } = await boot($, on)
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'tab-memories' })
-  expect(await ui.find({ type: 'Text', text: '3 memories on main' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^3 memories on main/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'merge' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'pull' })).toBeUndefined()
@@ -699,7 +702,7 @@ test('memories tab on main lists everything; a key shows its value and can be fo
 test('a memoir CLI without key-level diffs: marks come from git history and main\'s values are not offered', async ($, on) => {
   const { w, clock } = await boot($, on, { head: 'ref: refs/heads/feat/x\n', oldCli: true })
   const ui = await $.ui.mount(PANE)
-  expect(await ui.find({ type: 'Text', text: '3 memories · 2 differ from main' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^3 memories · 2 differ from main/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-knowledge.technical.build', text: /^\+ / })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-knowledge.decisions.architecture', text: /^~ / })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-preferences.tools.git' })).toBeUndefined()
@@ -719,9 +722,10 @@ test('a memoir CLI without key-level diffs: marks come from git history and main
   await ui.unmount()
   await clock.advance(3000)
   const after = await $.ui.mount(PANE)
-  expect(await after.find({ type: 'Text', text: '3 memories · 1 differs from main' })).toBeDefined()
+  expect(await after.find({ type: 'Text', text: /^3 memories · 1 differs from main/ })).toBeDefined()
   expect(await after.find({ type: 'Button', key: 'mem-knowledge.technical.build' })).toBeDefined()
-  expect(await after.find({ type: 'Button', key: 'mem-knowledge.decisions.architecture' })).toBeUndefined()
+  // No longer differs, but still on the branch: listed without a mark.
+  expect(await after.find({ type: 'Button', key: 'mem-knowledge.decisions.architecture', text: /^  knowledge\.decisions\.architecture/ })).toBeDefined()
   expect(w.runs.some(argv => argv.includes("--grep=Merge branch 'feat/x' into main"))).toBe(true)
   expect(w.runs.some(argv => argv.includes('--after=2023-11-14T22:15:00+00:00'))).toBe(true)
 })
