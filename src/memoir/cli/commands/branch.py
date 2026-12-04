@@ -354,7 +354,7 @@ def sync_branch(
     # interactive humans get a [y/N] prompt similar to `memoir forget`.
     if not yes:
         if ctx.json_output:
-            # Refuse silently in JSON mode — agents are expected to pass --yes.
+            # Refuse in JSON mode (exit 1) — agents are expected to pass --yes.
             payload = preview.to_dict()
             payload["success"] = False
             payload["error"] = (
