@@ -2254,10 +2254,18 @@ and direct-path commands.</p>
 because the import is lazy. The <code>[litellm]</code> extra is preserved as a
 no-op alias for backward-compat scripts.</p>
 <h3 id="other-extras">Other extras<a class="headerlink" href="#other-extras" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[tui]'</span><span class="w">         </span><span class="c1"># Terminal UI (textual-based)</span>
-</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[langmem]'</span><span class="w">     </span><span class="c1"># ProllyTreeMemoryStoreManager (LangMem drop-in)</span>
-</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[all]'</span><span class="w">         </span><span class="c1"># tui + langmem + litellm</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[langmem]'</span><span class="w">     </span><span class="c1"># ProllyTreeMemoryStoreManager (LangMem drop-in)</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[all]'</span><span class="w">         </span><span class="c1"># tui + langmem + litellm</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'memoir-ai[tui]'</span><span class="w">         </span><span class="c1"># Deprecated: terminal UI (textual-based)</span>
 </span></code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title"><code>memoir tui</code> is deprecated</p>
+<p>The terminal UI is superseded by <code>/memoir:pane</code> in the
+<a href="../claude_code/">Claude Code plugin</a>, which shows a live capture feed
+and the taxonomy next to your session. Use <code>memoir ui</code> for the web UI
+outside Claude Code. <code>memoir tui</code> and the <code>[tui]</code> extra still work but
+will be removed in a future release.</p>
+</div>
 <h2 id="environment-setup">Environment Setup<a class="headerlink" href="#environment-setup" title="Permanent link">&para;</a></h2>
 <p>Memoir's CLI defaults to <strong>Anthropic Claude (<code>claude-haiku-4-5</code>)</strong> for
 LLM-backed commands as of v0.1.6. Set the corresponding key:</p>
