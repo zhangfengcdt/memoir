@@ -53,10 +53,17 @@ for p in $(echo "$PATH" | tr ':' '\n'); do
 done
 NO_CLI_PATH="${NO_CLI_PATH%:}"
 
+# The resolver appends user install dirs ($HOME/.local/bin, /opt/homebrew/bin,
+# ...) to PATH, which would find a real memoir/uv on the dev machine. Use an
+# empty HOME and point the extra-dirs list at nothing.
+TMP_HOME=$(mktemp -d -t memoir-ensure-home.XXXXXX)
+
 set +e
-out=$(env -i PATH="$NO_CLI_PATH" HOME="$HOME" bash "$HELPER" "$TMP_STORE" 2>&1)
+out=$(env -i PATH="$NO_CLI_PATH" HOME="$TMP_HOME" MEMOIR_EXTRA_PATH_DIRS=/nonexistent \
+  bash "$HELPER" "$TMP_STORE" 2>&1)
 rc=$?
 set -e
+rm -rf "$TMP_HOME"
 assert_eq "missing CLI exits 127" "127" "$rc"
 case "$out" in
   *"memoir CLI not found"*) printf '  ✓ install hint surfaced\n'; PASS=$((PASS + 1)) ;;
