@@ -25,9 +25,15 @@
 #      shim missing (older uv layouts). Same pin as branch 2.
 #   4. Empty — caller must surface an install hint.
 #
-# Hooks add common user bin paths to PATH before sourcing this; standalone
-# scripts and skills should do the same if they want to find a
-# user-local pip install.
+# Plugin hosts can launch hooks with a reduced PATH that omits shell profile
+# additions such as Homebrew's prefix. Add common install locations as
+# fallbacks so the host's existing PATH keeps precedence. Tests can override
+# the list to avoid depending on the machine running them.
+MEMOIR_EXTRA_PATH_DIRS="${MEMOIR_EXTRA_PATH_DIRS:-$HOME/.local/bin:$HOME/.cargo/bin:$HOME/bin:/usr/local/bin:/opt/homebrew/bin}"
+IFS=: read -ra _MEMOIR_EXTRA_PATH_DIRS <<< "$MEMOIR_EXTRA_PATH_DIRS"
+for p in "${_MEMOIR_EXTRA_PATH_DIRS[@]}"; do
+  [[ -d "$p" ]] && [[ ":$PATH:" != *":$p:"* ]] && export PATH="$PATH:$p"
+done
 
 # Pin the published memoir-ai version that the uvx / uv-tool-run fallbacks
 # resolve to. The Codex plugin and the memoir-ai PyPI package version

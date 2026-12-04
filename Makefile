@@ -1,4 +1,4 @@
-.PHONY: help install install-dev clean test test-cov codex-plugin-test lint format type-check security benchmark docs docs-live docs-clean pre-commit build publish release-check release-test check-versions ui-install ui-dev ui-build ui-clean cc-smoke
+.PHONY: help install install-dev clean test test-cov codex-plugin-test claude-code-plugin-test lint format type-check security benchmark docs docs-live docs-clean pre-commit build publish release-check release-test check-versions ui-install ui-dev ui-build ui-clean cc-smoke
 
 # Default target
 help:
@@ -9,6 +9,7 @@ help:
 	@echo "  test            Run tests"
 	@echo "  test-cov        Run tests with coverage report"
 	@echo "  codex-plugin-test  Run Codex plugin pytest, prompt-gate, and shell hook tests"
+	@echo "  claude-code-plugin-test  Run Claude Code plugin shell tests"
 	@echo "  lint            Run all linting checks"
 	@echo "  format          Format code with black and isort"
 	@echo "  type-check      Run type checking with mypy"
@@ -69,6 +70,9 @@ codex-plugin-test:
 		echo "== $$test_script =="; \
 		bash "$$test_script"; \
 	done
+
+claude-code-plugin-test:
+	bash plugins/claude-code/tests/test_resolve_memoir_cli.sh
 
 lint: check-versions
 	ruff check src/ tests/ benchmarks/
@@ -142,7 +146,7 @@ release-test: build
 	twine upload --repository testpypi dist/*
 
 # Run comprehensive CI checks locally
-ci: clean install-dev lint type-check security test-cov codex-plugin-test docs
+ci: clean install-dev lint type-check security test-cov codex-plugin-test claude-code-plugin-test docs
 	@echo ""
 	@echo "🎉 All CI checks passed locally!"
 	@echo ""
