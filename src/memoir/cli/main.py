@@ -198,7 +198,7 @@ def get_cli_schema(group: click.Group) -> dict[str, Any]:
             "claim",
             "cloud",
         ],
-        "utility": ["ui", "tui"],
+        "utility": ["ui"],
     }
 
     for group_name, cmd_names in command_groups.items():
@@ -357,7 +357,7 @@ def cli(
       Crypto:   proof, verify, blame
       Analysis: summarize
       Cloud:    login, logout, remote, push, pull, fetch
-      Utility:  ui, tui
+      Utility:  ui
 
     \b
     STORE RESOLUTION (no hidden global default):

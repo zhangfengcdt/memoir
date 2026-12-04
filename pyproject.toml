@@ -87,6 +87,9 @@ docs = [
     "pymdown-extensions>=10.7.0",
 ]
 
+# Deprecated: `memoir tui` is superseded by the Claude Code plugin's
+# /memoir:pane. Kept so existing installs keep working; will be removed
+# together with the command in a future release.
 tui = [
     "textual>=3.0.0",
     "rich>=13.0.0",

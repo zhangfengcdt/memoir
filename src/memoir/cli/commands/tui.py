@@ -3,6 +3,11 @@
 TUI command for memoir CLI.
 
 Launches the interactive terminal UI for a memoir store.
+
+Deprecated: superseded by the Claude Code plugin's ``/memoir:pane`` (live
+capture feed + taxonomy view). The command still works but is hidden from
+``memoir --help`` and prints a deprecation notice; it will be removed,
+along with ``memoir.tui`` and the ``[tui]`` extra, in a future release.
 """
 
 from pathlib import Path
@@ -16,8 +21,14 @@ from memoir.cli.main import (
     pass_context,
 )
 
+TUI_DEPRECATION = (
+    "Use /memoir:pane in Claude Code for a live view of the store, "
+    "or `memoir ui` for the web UI. `memoir tui` will be removed in a "
+    "future release."
+)
 
-@click.command()
+
+@click.command(hidden=True, deprecated=TUI_DEPRECATION)
 @click.argument("path", required=False)
 @click.option(
     "-b",
@@ -27,7 +38,9 @@ from memoir.cli.main import (
 )
 @pass_context
 def tui(ctx: MemoirContext, path: str | None, branch: str | None):
-    """Launch the read-only terminal UI to explore a memoir repo.
+    """[Deprecated] Launch the read-only terminal UI to explore a memoir repo.
+
+    Deprecated in favor of `/memoir:pane` in Claude Code (or `memoir ui`).
 
     INPUT: Optional PATH to an existing memoir store. If omitted, the store
     is resolved via the standard chain — `-s` flag → `MEMOIR_STORE` env →
