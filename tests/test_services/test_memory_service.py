@@ -117,10 +117,10 @@ class TestMemoryServiceForget:
         result = await memory_service.forget("null.value")
 
         assert result.success is True
-        assert store.tree.get(b"default:null.value") is None
+        assert "default:null.value" not in store.all_keys()
 
     @pytest.mark.asyncio
-    async def test_forget_checks_the_branch_checked_out_since_open(
+    async def test_forget_follows_external_checkout(
         self, memory_service, initialized_store
     ):
         from memoir.services.branch_service import BranchService

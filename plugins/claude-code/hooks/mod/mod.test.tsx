@@ -595,6 +595,8 @@ test('forgetKey: a key that is already gone counts as forgotten, other failures 
   expect(await forget(0, JSON.stringify({ success: true }))).toBe(null)
   expect(await forget(2, gone)).toBe(null)
   expect(await forget(2, '', 'Error: No such option: --force')).toBe('forget a.b failed: Error: No such option: --force')
+  const noBranch = JSON.stringify({ success: false, key: 'a.b', error: 'Branch not found: x' })
+  expect(await forget(2, noBranch)).toBe(`forget a.b failed: ${noBranch}`)
   expect(await forget(5, gone)).toBe(`forget a.b failed: ${gone}`)
 })
 
