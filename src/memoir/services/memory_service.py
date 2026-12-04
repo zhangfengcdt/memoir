@@ -582,8 +582,14 @@ class MemoryService(BaseService):
             store = self._get_store()
             namespace_tuple = self.namespace_to_tuple(namespace)
 
-            # Delete the memory
-            store.delete(namespace_tuple, key)
+            if not store.delete_if_exists(namespace_tuple, key):
+                return DeleteResult(
+                    success=False,
+                    key=key,
+                    namespace=namespace,
+                    message="",
+                    error=f"Memory not found: {key}",
+                )
 
             # Get commit info after deletion
             commit_hash, _ = self._get_current_commit_info()

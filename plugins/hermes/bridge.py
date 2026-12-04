@@ -284,11 +284,9 @@ class MemoirBridge:
     def forget(self, path: str, *, namespace: str = "default") -> tuple[bool, Any]:
         """Delete a memory by exact path via `memoir forget`.
 
-        Pre-checks existence first: `memoir forget` reports success (and
-        creates a no-op delete commit) even for a key that was never
-        present, so a wrong/hallucinated path would otherwise pollute
-        history. Returns ``(True, {"found": False, "key": path})`` without
-        committing when the key isn't there.
+        Pre-checks existence first, so a wrong/hallucinated path returns
+        ``(True, {"found": False, "key": path})`` without calling `memoir
+        forget` (older versions made an empty delete commit for it).
         """
         ok, payload = self.get([path], namespace=namespace)
         if ok and isinstance(payload, dict):

@@ -302,6 +302,8 @@ function failure(result: ProcessRunResult | null, what: string): string | null {
 /** Delete `key` on the checked-out branch; the error text on failure, else null. */
 export async function forgetKey(host: Host, store: string, key: string): Promise<string | null> {
   const result = await exec(host, [...cli(host, store), 'forget', '-n', 'default', '--force', '--', key], store, WRITE_TIMEOUT_MS)
+  // "Memory not found" (exit 2): another session already deleted the key, which is what was asked.
+  if (result && result.exitCode === 2 && /Memory not found/.test(result.stdout + result.stderr)) return null
   return failure(result, `forget ${key}`)
 }
 

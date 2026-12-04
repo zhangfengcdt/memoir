@@ -620,6 +620,8 @@ def forget(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success and "not found" in (result.error or "").lower():
+                sys.exit(EXIT_NOT_FOUND)
         else:
             if result.success:
                 ctx.success(f"Deleted: {result.key}")

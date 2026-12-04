@@ -7,6 +7,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import * as fmt from './format'
+import * as store from './store'
 
 const STORE = '/home/u/.memoir/-proj'
 const sha = (n: number) => String(n).padStart(40, '0')
@@ -574,6 +575,29 @@ test('diffMemories: exact from the key-level diff, else from which keys the bran
   expect(verbs({ ...changed, status: 'removed', base: null }, 'main')).toEqual([])
   expect(verbs({ ...changed, status: 'added' }, 'main')).toEqual([['forget', 'forget key']])
   expect(verbs({ ...changed, status: 'same' }, null)).toEqual([['forget', 'forget key']])
+})
+
+test('forgetKey: a key that is already gone counts as forgotten, other failures are reported', async () => {
+  const forget = (exitCode: number, stdout: string, stderr = '') =>
+    store.forgetKey(
+      {
+        root: '/plugin',
+        run: async () => ({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false }),
+        read: async () => '',
+        stat: async () => ({ kind: 'file', size: 0, mtimeMs: 0, isLink: false }),
+        exists: async () => true,
+      },
+      STORE,
+      'a.b',
+    )
+  const gone = JSON.stringify({ success: false, key: 'a.b', error: 'Memory not found: a.b' })
+
+  expect(await forget(0, JSON.stringify({ success: true }))).toBe(null)
+  expect(await forget(2, gone)).toBe(null)
+  expect(await forget(2, '', 'Error: No such option: --force')).toBe('forget a.b failed: Error: No such option: --force')
+  const noBranch = JSON.stringify({ success: false, key: 'a.b', error: 'Branch not found: x' })
+  expect(await forget(2, noBranch)).toBe(`forget a.b failed: ${noBranch}`)
+  expect(await forget(5, gone)).toBe(`forget a.b failed: ${gone}`)
 })
 
 test('memories tab (the default): on a branch only the keys that differ from main, removed ones included, filterable', async ($, on) => {

@@ -99,6 +99,48 @@ class TestMemoryServiceForget:
         # May succeed (delete nothing) or fail (not found)
 
     @pytest.mark.asyncio
+    async def test_forget_missing_key_reports_not_found(self, memory_service):
+        await memory_service.remember("uses vim", path="preferences.tools.editor")
+        before = memory_service._get_current_commit_info()
+
+        result = await memory_service.forget("nonexistent.key")
+
+        assert result.success is False
+        assert "not found" in result.error.lower()
+        assert memory_service._get_current_commit_info() == before
+
+    @pytest.mark.asyncio
+    async def test_forget_key_whose_value_is_json_null(self, memory_service):
+        store = memory_service._get_store()
+        store.put(("default",), "null.value", None)
+
+        result = await memory_service.forget("null.value")
+
+        assert result.success is True
+        assert "default:null.value" not in store.all_keys()
+
+    @pytest.mark.asyncio
+    async def test_forget_follows_external_checkout(
+        self, memory_service, initialized_store
+    ):
+        from memoir.services.branch_service import BranchService
+
+        await memory_service.remember("one", path="a.first")
+        branches = BranchService(initialized_store)
+        branches.checkout("other", create_if_missing=True)
+        branches.checkout("main")
+        await memory_service.remember("two", path="a.second")
+        # Another process moves the store to a branch that lacks a.second.
+        branches.checkout("other")
+        before = memory_service._get_current_commit_info()
+
+        result = await memory_service.forget("a.second")
+
+        assert result.success is False
+        assert "not found" in result.error.lower()
+        assert memory_service._get_current_commit_info() == before
+
+    @pytest.mark.asyncio
     async def test_forget_with_namespace(self, memory_service):
         """Test forget with specific namespace."""
         result = await memory_service.forget("test.key", namespace="custom")
