@@ -75,10 +75,17 @@ no-op alias for backward-compat scripts.
 ### Other extras
 
 ```bash
-pip install 'memoir-ai[tui]'         # Terminal UI (textual-based)
 pip install 'memoir-ai[langmem]'     # ProllyTreeMemoryStoreManager (LangMem drop-in)
 pip install 'memoir-ai[all]'         # tui + langmem + litellm
+pip install 'memoir-ai[tui]'         # Deprecated: terminal UI (textual-based)
 ```
+
+!!! warning "`memoir tui` is deprecated"
+    The terminal UI is superseded by `/memoir:pane` in the
+    [Claude Code plugin](claude_code.md), which shows a live capture feed
+    and the taxonomy next to your session. Use `memoir ui` for the web UI
+    outside Claude Code. `memoir tui` and the `[tui]` extra still work but
+    will be removed in a future release.
 
 ## Environment Setup
 

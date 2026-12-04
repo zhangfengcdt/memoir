@@ -99,6 +99,48 @@ class TestMemoryServiceForget:
         # May succeed (delete nothing) or fail (not found)
 
     @pytest.mark.asyncio
+    async def test_forget_missing_key_reports_not_found(self, memory_service):
+        await memory_service.remember("uses vim", path="preferences.tools.editor")
+        before = memory_service._get_current_commit_info()
+
+        result = await memory_service.forget("nonexistent.key")
+
+        assert result.success is False
+        assert "not found" in result.error.lower()
+        assert memory_service._get_current_commit_info() == before
+
+    @pytest.mark.asyncio
+    async def test_forget_key_whose_value_is_json_null(self, memory_service):
+        store = memory_service._get_store()
+        store.put(("default",), "null.value", None)
+
+        result = await memory_service.forget("null.value")
+
+        assert result.success is True
+        assert "default:null.value" not in store.all_keys()
+
+    @pytest.mark.asyncio
+    async def test_forget_follows_external_checkout(
+        self, memory_service, initialized_store
+    ):
+        from memoir.services.branch_service import BranchService
+
+        await memory_service.remember("one", path="a.first")
+        branches = BranchService(initialized_store)
+        branches.checkout("other", create_if_missing=True)
+        branches.checkout("main")
+        await memory_service.remember("two", path="a.second")
+        # Another process moves the store to a branch that lacks a.second.
+        branches.checkout("other")
+        before = memory_service._get_current_commit_info()
+
+        result = await memory_service.forget("a.second")
+
+        assert result.success is False
+        assert "not found" in result.error.lower()
+        assert memory_service._get_current_commit_info() == before
+
+    @pytest.mark.asyncio
     async def test_forget_with_namespace(self, memory_service):
         """Test forget with specific namespace."""
         result = await memory_service.forget("test.key", namespace="custom")
@@ -122,6 +164,27 @@ class TestMemoryServiceForget:
         result_dict = result.to_dict()
 
         assert isinstance(result_dict, dict)
+
+
+class TestMemoryServiceRememberClassifierFailure:
+    """Test remember when the classifier call fails."""
+
+    @pytest.mark.asyncio
+    async def test_failed_classification_is_not_stored(
+        self, memory_service, monkeypatch
+    ):
+        class FailingLLM:
+            async def ainvoke(self, *_args, **_kwargs):
+                raise RuntimeError("invalid x-api-key")
+
+        monkeypatch.setattr(memory_service, "_get_llm", lambda: FailingLLM())
+
+        result = await memory_service.remember("some fact")
+
+        assert result.success is False
+        assert "invalid x-api-key" in result.error
+        got = memory_service.get(["context.current.session"])
+        assert got.items[0]["found"] is False
 
 
 class TestMemoryServiceRemember:

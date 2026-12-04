@@ -178,16 +178,55 @@ export async function fetchContents(
   return contents
 }
 
-/** Full key → count for the default namespace (deep enough that branch names with dots stay whole). */
-export async function readTaxonomy(host: Host, store: string): Promise<Record<string, number>> {
+/**
+ * Full key → count for the default namespace (deep enough that branch names
+ * with dots stay whole). Null when the CLI fails or times out — a cold start,
+ * or a Stop-hook write holding the store — so the caller can tell a failed
+ * read from an empty store and ask again.
+ */
+export async function readTaxonomy(host: Host, store: string): Promise<Record<string, number> | null> {
   const out = await run(host, [...cli(host, store), 'summarize', '--depth', '8', '-n', 'default'], store)
-  if (!out) return {}
+  if (!out) return null
   try {
     const parsed = JSON.parse(out) as { prefix_counts?: Record<string, Record<string, number>> }
     return parsed.prefix_counts?.['default'] ?? {}
   } catch {
-    return {}
+    return null
   }
+}
+
+/** Each found key's stored value (`value.value`) in one namespace, by key. */
+async function readValues(host: Host, store: string, namespace: string, keys: readonly string[]): Promise<Map<string, unknown>> {
+  const values = new Map<string, unknown>()
+  const out = await run(host, [...cli(host, store), 'get', '-n', namespace, ...keys], store)
+  if (!out) return values
+  try {
+    const parsed = JSON.parse(out) as { items?: { key: string; found: boolean; value?: { value?: unknown } }[] }
+    for (const item of parsed.items ?? []) if (item.found) values.set(item.key, item.value?.value)
+  } catch {
+    // not JSON: nothing known
+  }
+  return values
+}
+
+/**
+ * Every predefined taxonomy path (`<category>.<path>`) from the presets the
+ * store has loaded (`taxonomy:v1:preset:*`, listed in `taxonomy:v1:index`),
+ * sorted and deduplicated. Empty when the store has no taxonomy.
+ */
+export async function readPredefinedTaxonomy(host: Host, store: string): Promise<string[]> {
+  const byType = (await readValues(host, store, 'taxonomy:v1:index', ['by-type'])).get('by-type') as { preset?: unknown } | undefined
+  const listed = Array.isArray(byType?.preset) ? byType.preset.filter((id): id is string => typeof id === 'string') : []
+  const ids = listed.length > 0 ? listed : ['simplified-preset']
+  const paths = new Set<string>()
+  for (const preset of (await readValues(host, store, 'taxonomy:v1:preset', ids)).values()) {
+    if (!preset || typeof preset !== 'object') continue
+    for (const [category, leaves] of Object.entries(preset as Record<string, unknown>)) {
+      if (!Array.isArray(leaves)) continue
+      for (const leaf of leaves) if (typeof leaf === 'string' && leaf) paths.add(`${category}.${leaf}`)
+    }
+  }
+  return [...paths].sort()
 }
 
 /**
@@ -263,6 +302,8 @@ function failure(result: ProcessRunResult | null, what: string): string | null {
 /** Delete `key` on the checked-out branch; the error text on failure, else null. */
 export async function forgetKey(host: Host, store: string, key: string): Promise<string | null> {
   const result = await exec(host, [...cli(host, store), 'forget', '-n', 'default', '--force', '--', key], store, WRITE_TIMEOUT_MS)
+  // "Memory not found" (exit 2): another session already deleted the key, which is what was asked.
+  if (result && result.exitCode === 2 && /Memory not found/.test(result.stdout + result.stderr)) return null
   return failure(result, `forget ${key}`)
 }
 

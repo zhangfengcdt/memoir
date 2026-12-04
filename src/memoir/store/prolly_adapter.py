@@ -760,25 +760,48 @@ class ProllyTreeStore(BaseStore):
     def delete(self, namespace: tuple, key: str) -> None:
         """Delete a key from a namespace."""
         self._refuse_write("delete")
+        try:
+            self._delete(namespace, key, only_if_present=False)
+        except Exception as e:
+            logger.error(f"Error deleting {':'.join(namespace)}:{key}: {e}")
+
+    def delete_if_exists(self, namespace: tuple, key: str) -> bool:
+        """Delete a key and return whether it was there.
+
+        The check runs under the write lock, on the branch the delete commits
+        to, so it cannot disagree with the delete. Nothing is committed for a
+        missing key. Unlike ``delete``, errors are raised.
+        """
+        self._refuse_write("delete")
+        return self._delete(namespace, key, only_if_present=True)
+
+    def _delete(self, namespace: tuple, key: str, *, only_if_present: bool) -> bool:
         full_key = ":".join(namespace) + ":" + key
         key_bytes = full_key.encode("utf-8")
 
-        try:
-            with self._write_lock():
-                self._follow_head()
-                self.tree.delete(key_bytes)
+        with self._write_lock():
+            self._follow_head()
+            if only_if_present:
+                # Look at the stored bytes, not get(): a value that decodes to
+                # None (empty, JSON null) is still a key.
+                if self.enable_versioning:
+                    existing = self.tree.get(key_bytes)
+                else:
+                    existing = self.tree.find(key_bytes)
+                if existing is None:
+                    return False
+            self.tree.delete(key_bytes)
 
-                self._keys.discard(full_key)
+            self._keys.discard(full_key)
 
-                if self.enable_versioning and self.auto_commit:
-                    self.tree.commit(f"Delete {key} from {':'.join(namespace)}")
+            if self.enable_versioning and self.auto_commit:
+                self.tree.commit(f"Delete {key} from {':'.join(namespace)}")
 
-            # With auto_commit=False the delete lives in the staging area,
-            # which _staged() reads.
-            self._items = None
-            self._cache_source = None
-        except Exception as e:
-            logger.error(f"Error deleting {full_key}: {e}")
+        # With auto_commit=False the delete lives in the staging area,
+        # which _staged() reads.
+        self._items = None
+        self._cache_source = None
+        return True
 
     def commit(self, message: str = "Manual commit") -> str | None:
         """

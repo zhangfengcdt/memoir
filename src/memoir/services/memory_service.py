@@ -324,6 +324,24 @@ class MemoryService(BaseService):
                 return_prompt=True,
             )
 
+            if result.error:
+                # Don't store under the fallback key when the classifier call failed.
+                step_timings["step2_classification"] = round(
+                    time.time() - step2_start, 3
+                )
+                step_timings["total_remember"] = round(time.time() - remember_start, 3)
+                return RememberResult(
+                    success=False,
+                    key="",
+                    keys=[],
+                    confidence=0.0,
+                    reasoning=result.reasoning,
+                    timings=step_timings,
+                    namespace=namespace,
+                    content=content,
+                    error=result.error,
+                )
+
             confidence = result.confidence
 
             if result.paths and len(result.paths) > 1:
@@ -564,8 +582,14 @@ class MemoryService(BaseService):
             store = self._get_store()
             namespace_tuple = self.namespace_to_tuple(namespace)
 
-            # Delete the memory
-            store.delete(namespace_tuple, key)
+            if not store.delete_if_exists(namespace_tuple, key):
+                return DeleteResult(
+                    success=False,
+                    key=key,
+                    namespace=namespace,
+                    message="",
+                    error=f"Memory not found: {key}",
+                )
 
             # Get commit info after deletion
             commit_hash, _ = self._get_current_commit_info()

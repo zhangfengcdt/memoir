@@ -7,6 +7,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import * as fmt from './format'
+import * as store from './store'
 
 const STORE = '/home/u/.memoir/-proj'
 const sha = (n: number) => String(n).padStart(40, '0')
@@ -80,6 +81,17 @@ const REFS = ['feat/x\t1700000350\t' + sha(7), 'main\t1700000300\t' + sha(3), 'f
 const BRANCH_SUBJECTS = ['Store knowledge.technical.build in default', 'Store knowledge.decisions.architecture in default', 'Store metrics.turn.main in default'].join('\n') + '\n'
 const MAIN_SUBJECTS = ['Store workflow.coding.gates in default', 'Store knowledge.decisions.architecture in default', 'Store metrics.turn.main in default', 'Initialize memoir store'].join('\n') + '\n'
 
+/** The store's predefined taxonomy: `taxonomy:v1:index` lists the presets, `taxonomy:v1:preset` holds their paths. */
+const TAXONOMY_VALUES: Record<string, Record<string, unknown>> = {
+  'taxonomy:v1:index': { 'by-type': { preset: ['simplified-preset'], examples: ['general-examples'] } },
+  'taxonomy:v1:preset': {
+    'simplified-preset': {
+      knowledge: ['decisions.architecture', 'technical.build', 'technical.performance'],
+      routine: ['daily.standup'],
+    },
+  },
+}
+
 const SUMMARY_JSON = JSON.stringify({
   prefix_counts: {
     default: {
@@ -108,6 +120,8 @@ type World = {
   mainMtime: number
   placed: boolean
   cliFails: boolean
+  /** `memoir summarize` fails (a cold start past the timeout, a busy store). */
+  summarizeFails: boolean
   /** A memoir CLI that predates key-level diffs: `diff` answers without `changes`. */
   oldCli: boolean
   /** ISO time of main's latest merge of this branch, when there was one. */
@@ -132,6 +146,7 @@ function world(on: On, overrides: Partial<World> = {}) {
     mainMtime: 500,
     placed: true,
     cliFails: false,
+    summarizeFails: false,
     oldCli: false,
     mergedAt: '',
     afterMerge: '',
@@ -171,10 +186,17 @@ function world(on: On, overrides: Partial<World> = {}) {
     else if (argv.includes(' get ') && w.cliFails) exitCode = 1
     else if (argv.includes(' get ')) {
       const keys = e.argv.slice(e.argv.indexOf('get') + 3)
-      stdout = JSON.stringify({
+      const namespace = e.argv[e.argv.indexOf('get') + 2]!
+      const taxonomyValues = TAXONOMY_VALUES[namespace]
+      if (taxonomyValues)
+        stdout = JSON.stringify({
+          items: keys.map(key => ({ key, found: key in taxonomyValues, value: { value: taxonomyValues[key] } })),
+        })
+      else stdout = JSON.stringify({
         items: keys.map(key => ({ key, found: key in CONTENT, value: { content: CONTENT[key] } })),
       })
-    } else if (argv.includes(' summarize ')) stdout = SUMMARY_JSON
+    } else if (argv.includes(' summarize ') && w.summarizeFails) exitCode = 1
+    else if (argv.includes(' summarize ')) stdout = SUMMARY_JSON
     else if (argv.includes(' diff ') && argv.includes('~1')) {
       const to = e.argv[e.argv.length - 1]!
       stdout = w.oldCli
@@ -396,11 +418,19 @@ test('pane: recent feed hides metrics until toggled; t shows the taxonomy above 
   await ui.press({ key: 'taxonomy' })
   expect(await ui.find({ type: 'Button', text: /knowledge\s+3/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'group-metrics' })).toBeUndefined()
-  // Leaves are drawn indented; the key rows below hold the full keys.
-  expect(await ui.find({ type: 'Text', text: /^    decisions\.architecture$/ })).toBeUndefined()
+  // A predefined category with nothing stored under it is listed too, at 0.
+  expect(await ui.find({ type: 'Button', key: 'group-routine', text: /routine\s+0/ })).toBeDefined()
+  // Leaves are drawn indented, stored ones with their count; the key rows below hold the full keys.
+  expect(await ui.find({ type: 'Text', text: /^    decisions\.architecture  1$/ })).toBeUndefined()
   await ui.press({ key: 'group-knowledge' })
-  expect(await ui.find({ type: 'Text', text: /^    decisions\.architecture$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^    technical\.build$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^    decisions\.architecture  1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^    technical\.build  2$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^    technical\.performance$/ })).toBeDefined()
+  // Leaves of a predefined-only category show when it opens.
+  await ui.press({ key: 'group-routine' })
+  expect(await ui.find({ type: 'Text', text: /^    daily\.standup$/ })).toBeDefined()
+  // The predefined taxonomy is read once per store, not on every refresh.
+  expect(w.runs.filter(argv => argv.includes('taxonomy:v1:preset')).length).toBe(1)
   // The keys are still listed under it.
   expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
   await ui.press({ key: 'taxonomy' })
@@ -422,6 +452,29 @@ test('a content read that fails while the Stop hook is still writing is retried 
   ui = await $.ui.mount(PANE)
   expect(await ui.find({ type: 'Text', text: /content unavailable/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Run make format/ })).toBeDefined()
+})
+
+test('a failed key listing is retried on the next poll even when the store has not moved', async ($, on) => {
+  const { w, clock } = await boot($, on, { summarizeFails: true })
+  let ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'tab-memories' })
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeUndefined()
+
+  // Same fingerprint (no mtime change): the poll must still read again.
+  await ui.unmount()
+  w.summarizeFails = false
+  await clock.advance(3000)
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: '3 memories on main' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
+
+  // A later failure keeps the keys already drawn instead of emptying the list.
+  await ui.unmount()
+  w.summarizeFails = true
+  w.mtime = 3000
+  await clock.advance(3000)
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
 })
 
 test('storeLabel shortens home to ~ and cuts long paths from the left', () => {
@@ -522,6 +575,29 @@ test('diffMemories: exact from the key-level diff, else from which keys the bran
   expect(verbs({ ...changed, status: 'removed', base: null }, 'main')).toEqual([])
   expect(verbs({ ...changed, status: 'added' }, 'main')).toEqual([['forget', 'forget key']])
   expect(verbs({ ...changed, status: 'same' }, null)).toEqual([['forget', 'forget key']])
+})
+
+test('forgetKey: a key that is already gone counts as forgotten, other failures are reported', async () => {
+  const forget = (exitCode: number, stdout: string, stderr = '') =>
+    store.forgetKey(
+      {
+        root: '/plugin',
+        run: async () => ({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false }),
+        read: async () => '',
+        stat: async () => ({ kind: 'file', size: 0, mtimeMs: 0, isLink: false }),
+        exists: async () => true,
+      },
+      STORE,
+      'a.b',
+    )
+  const gone = JSON.stringify({ success: false, key: 'a.b', error: 'Memory not found: a.b' })
+
+  expect(await forget(0, JSON.stringify({ success: true }))).toBe(null)
+  expect(await forget(2, gone)).toBe(null)
+  expect(await forget(2, '', 'Error: No such option: --force')).toBe('forget a.b failed: Error: No such option: --force')
+  const noBranch = JSON.stringify({ success: false, key: 'a.b', error: 'Branch not found: x' })
+  expect(await forget(2, noBranch)).toBe(`forget a.b failed: ${noBranch}`)
+  expect(await forget(5, gone)).toBe(`forget a.b failed: ${gone}`)
 })
 
 test('memories tab (the default): on a branch only the keys that differ from main, removed ones included, filterable', async ($, on) => {

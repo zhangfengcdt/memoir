@@ -253,6 +253,72 @@ class TestBranchCommands:
             data = json.loads(result.output)
             assert "success" in data or "branch" in data
 
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    @pytest.mark.parametrize(
+        ("command", "exit_code"),
+        [
+            (["checkout", "missing"], 2),
+            (["merge", "missing"], 5),
+            (["sync-branch", "missing", "--yes"], 5),
+        ],
+    )
+    def test_missing_branch_exit_code(
+        self, runner, initialized_store, json_flag, command, exit_code
+    ):
+        """Test failures exit non-zero with and without --json."""
+        result = runner.invoke(cli, [*json_flag, "-s", initialized_store, *command])
+        assert result.exit_code == exit_code
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    def test_sync_branch_write_failure_exit_code(
+        self, runner, initialized_store, monkeypatch, json_flag
+    ):
+        """Test 'sync-branch' exits 5 when the write fails."""
+        from memoir.services.branch_service import BranchService
+        from memoir.services.models import MergeResult
+
+        def fake_promote(self, source, target, dry_run=False, **kwargs):
+            return MergeResult(
+                success=dry_run,
+                source_branch=source,
+                target_branch=target,
+                added_keys=["some.key"],
+                dry_run=dry_run,
+            )
+
+        monkeypatch.setattr(BranchService, "promote_branch", fake_promote)
+        result = runner.invoke(
+            cli, [*json_flag, "-s", initialized_store, "sync-branch", "feat", "--yes"]
+        )
+        assert result.exit_code == 5
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    def test_sync_branch_json_without_yes_exit_code(
+        self, runner, initialized_store, monkeypatch
+    ):
+        """Test 'sync-branch --json' exits 1 when it refuses to apply without --yes."""
+        from memoir.services.branch_service import BranchService
+        from memoir.services.models import MergeResult
+
+        def fake_promote(self, source, target, dry_run=False, **kwargs):
+            return MergeResult(
+                success=True,
+                source_branch=source,
+                target_branch=target,
+                added_keys=["some.key"],
+                dry_run=dry_run,
+            )
+
+        monkeypatch.setattr(BranchService, "promote_branch", fake_promote)
+        result = runner.invoke(
+            cli, ["--json", "-s", initialized_store, "sync-branch", "feat"]
+        )
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["success"] is False
+
     def test_merge_requires_source(self, runner, initialized_store):
         """Test 'merge' command requires source branch."""
         result = runner.invoke(cli, ["-s", initialized_store, "merge"])
@@ -561,10 +627,70 @@ class TestMemoryCommands:
         result = runner.invoke(cli, ["-s", initialized_store, "remember"])
         assert result.exit_code != 0
 
+    @pytest.mark.parametrize("json_output", [True, False])
+    def test_remember_classifier_failure(
+        self, runner, initialized_store, monkeypatch, json_output
+    ):
+        """Test 'remember' exits with an error when the classifier call fails."""
+        from memoir.cli.main import EXIT_CLASSIFICATION_FAILED
+        from memoir.services.memory_service import MemoryService
+
+        class FailingLLM:
+            async def ainvoke(self, *_args, **_kwargs):
+                raise RuntimeError("invalid x-api-key")
+
+        monkeypatch.setattr(MemoryService, "_get_llm", lambda self: FailingLLM())
+        args = ["-s", initialized_store, "remember", "some fact"]
+        if json_output:
+            args = ["--json", *args]
+
+        result = runner.invoke(cli, args)
+
+        assert result.exit_code == EXIT_CLASSIFICATION_FAILED
+        assert "invalid x-api-key" in result.output
+        if json_output:
+            data = json.loads(result.stdout)
+            assert data["success"] is False
+            assert "invalid x-api-key" in data["error"]
+
+    def test_remember_interactive_classifier_failure(
+        self, runner, initialized_store, monkeypatch
+    ):
+        """Test 'remember --interactive' exits with an error when the classifier fails."""
+        from memoir.cli.main import EXIT_CLASSIFICATION_FAILED
+        from memoir.services.memory_service import MemoryService
+
+        class FailingLLM:
+            async def ainvoke(self, *_args, **_kwargs):
+                raise RuntimeError("invalid x-api-key")
+
+        monkeypatch.setattr(MemoryService, "_get_llm", lambda self: FailingLLM())
+
+        result = runner.invoke(
+            cli, ["-s", initialized_store, "remember", "--interactive", "some fact"]
+        )
+
+        assert result.exit_code == EXIT_CLASSIFICATION_FAILED
+        assert "invalid x-api-key" in result.output
+
     def test_recall_requires_query(self, runner, initialized_store):
         """Test 'recall' command requires query argument."""
         result = runner.invoke(cli, ["-s", initialized_store, "recall"])
         assert result.exit_code != 0
+
+    @pytest.mark.parametrize("json_output", [True, False])
+    def test_forget_missing_key_exits_not_found(
+        self, runner, initialized_store, json_output
+    ):
+        """Test 'forget' on a missing key exits 2."""
+        args = ["-s", initialized_store, "forget", "no.such.key", "--force"]
+        if json_output:
+            args = ["--json", *args]
+
+        result = runner.invoke(cli, args)
+
+        assert result.exit_code == 2
+        assert "not found" in result.output.lower()
 
     def test_forget_requires_key(self, runner, initialized_store):
         """Test 'forget' command requires key argument."""

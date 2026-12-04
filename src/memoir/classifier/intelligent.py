@@ -64,6 +64,7 @@ class ClassificationResult:
     timeline_events: list[dict[str, str]] | None = None  # Timeline events detected
     location_events: list[dict[str, str]] | None = None  # Location events detected
     llm_prompt: str | None = None  # LLM prompt used (if return_prompt=True)
+    error: str | None = None  # Set when the classifier call itself failed
 
     @property
     def all_paths(self) -> list[str]:
@@ -346,6 +347,7 @@ class IntelligentClassifier:
                 confidence_level=ClassificationConfidence.LOW,
                 reasoning=f"Classification failed: {e!s}",
                 suggested_action=ClassificationAction.SKIP,
+                error=f"Classification failed: {e!s}",
             )
 
     def _build_classification_prompt(

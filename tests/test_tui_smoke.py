@@ -120,3 +120,22 @@ async def test_help_modal_opens_and_closes(temp_store):
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, HelpScreen)
+
+
+def test_tui_command_is_deprecated_and_hidden(tmp_path):
+    """`memoir tui` warns that it's deprecated and is hidden from --help."""
+    from click.testing import CliRunner
+
+    from memoir.cli.main import cli
+
+    runner = CliRunner()
+
+    help_result = runner.invoke(cli, ["--help"])
+    assert help_result.exit_code == 0
+    assert "tui" not in help_result.output
+
+    # A missing path exits before the app launches, after the notice prints.
+    result = runner.invoke(cli, ["tui", str(tmp_path / "no-such-store")])
+    assert result.exit_code != 0
+    assert "deprecated" in result.stderr.lower()
+    assert "/memoir:pane" in result.stderr
