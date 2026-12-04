@@ -293,10 +293,13 @@ export function renderPane(view: PaneView): RenderElement {
     const visible = fmt.visibleCaptures(items, false)
     const here = visible.filter(m => m.status !== 'removed')
     const differing = visible.filter(m => m.status !== 'same')
+    // The header counts every key, `metrics.*` included; say so when that's why the numbers differ.
+    const metricKeys = items.filter(m => m.status !== 'removed').length - here.length
+    const metricNote = metricKeys > 0 ? ` · ${fmt.plural(metricKeys, 'metrics key', 'metrics keys')} not listed` : ''
     const summary =
-      base === null
+      (base === null
         ? `${fmt.plural(here.length, 'memory', 'memories')}${status.branch === 'main' ? ' on main' : ' · no main branch to compare'}`
-        : `${fmt.plural(here.length, 'memory', 'memories')} · ${differing.length === 1 ? '1 differs' : `${differing.length} differ`} from ${base}`
+        : `${fmt.plural(here.length, 'memory', 'memories')} · ${differing.length === 1 ? '1 differs' : `${differing.length} differ`} from ${base}`) + metricNote
     // The open key: the current branch's, or another branch's (read-only).
     const elsewhere = view.selectedBranch === null ? undefined : view.branches.find(b => b.branch === view.selectedBranch)
     const current =
@@ -436,8 +439,9 @@ export function renderPane(view: PaneView): RenderElement {
         </Button>
       )
     } else {
-      // Off main only what differs; on main (nothing to compare) every key.
-      const shown = fmt.filterMemories(base === null ? visible : differing, view.filter)
+      // Every key on this branch, inherited ones included; off main the keys that
+      // differ come first, marked, so a new branch never looks empty.
+      const shown = fmt.filterMemories(base === null ? visible : [...differing, ...visible.filter(m => m.status === 'same')], view.filter)
       // Every other branch's differences from main, latest first; the current branch is the list above.
       const others = view.allBranches ? view.branches.filter(b => b.branch !== status.branch) : []
       const keyWidth = Math.min(
@@ -484,7 +488,7 @@ export function renderPane(view: PaneView): RenderElement {
           {Input ? (
             <Input
               key="filter"
-              label="filter:"
+              label="filter"
               placeholder="type part of a key"
               value={view.filter}
               submitLabel="apply"
@@ -496,7 +500,7 @@ export function renderPane(view: PaneView): RenderElement {
           )}
           {shown.length === 0 ? (
             <Text dimColor>
-              {visible.length === 0 ? 'No memories yet.' : view.filter.trim() ? `No key contains "${view.filter.trim()}".` : `Nothing differs from ${base}.`}
+              {visible.length === 0 ? 'No memories yet.' : `No key contains "${view.filter.trim()}".`}
             </Text>
           ) : (
             shown.map(m => row(m, null))
