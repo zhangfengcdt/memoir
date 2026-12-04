@@ -361,7 +361,7 @@ def sync_branch(
                 "Refusing to apply without --yes. Re-run with --yes to confirm."
             )
             ctx.output(payload)
-            return
+            sys.exit(EXIT_ERROR)
         click.echo(
             f"Promoting '{source}' → '{into_branch}': "
             f"{add_count} new, {upd_count} updated default-namespace keys."

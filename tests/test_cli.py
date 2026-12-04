@@ -296,6 +296,29 @@ class TestBranchCommands:
         if json_flag:
             assert json.loads(result.stdout)["success"] is False
 
+    def test_sync_branch_json_without_yes_exit_code(
+        self, runner, initialized_store, monkeypatch
+    ):
+        """Test 'sync-branch --json' exits 1 when it refuses to apply without --yes."""
+        from memoir.services.branch_service import BranchService
+        from memoir.services.models import MergeResult
+
+        def fake_promote(self, source, target, dry_run=False, **kwargs):
+            return MergeResult(
+                success=True,
+                source_branch=source,
+                target_branch=target,
+                added_keys=["some.key"],
+                dry_run=dry_run,
+            )
+
+        monkeypatch.setattr(BranchService, "promote_branch", fake_promote)
+        result = runner.invoke(
+            cli, ["--json", "-s", initialized_store, "sync-branch", "feat"]
+        )
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["success"] is False
+
     def test_merge_requires_source(self, runner, initialized_store):
         """Test 'merge' command requires source branch."""
         result = runner.invoke(cli, ["-s", initialized_store, "merge"])
