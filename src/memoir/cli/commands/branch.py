@@ -6,6 +6,7 @@ Commands: branch, checkout, merge, time-travel, diff, branch-match
 """
 
 import logging
+import sys
 
 import click
 
@@ -127,6 +128,12 @@ def checkout(ctx: MemoirContext, target: str, create_branch: bool):
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success:
+                sys.exit(
+                    EXIT_NOT_FOUND
+                    if "not found" in (result.error or "").lower()
+                    else EXIT_GIT_FAILED
+                )
         else:
             if result.success:
                 ctx.success(result.message or f"Switched to {target}")
@@ -195,6 +202,8 @@ def merge(ctx: MemoirContext, source: str, into_branch: str, strategy: str):
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success:
+                sys.exit(EXIT_GIT_FAILED)
         else:
             if result.success:
                 ctx.success(f"Merged {source} successfully")
@@ -301,7 +310,7 @@ def sync_branch(
     if not preview.success:
         if ctx.json_output:
             ctx.output(preview.to_dict())
-            return
+            sys.exit(EXIT_GIT_FAILED)
         ctx.error(preview.error or "Preview failed", EXIT_GIT_FAILED)
         return
 
@@ -345,14 +354,14 @@ def sync_branch(
     # interactive humans get a [y/N] prompt similar to `memoir forget`.
     if not yes:
         if ctx.json_output:
-            # Refuse silently in JSON mode — agents are expected to pass --yes.
+            # Refuse in JSON mode (exit 1) — agents are expected to pass --yes.
             payload = preview.to_dict()
             payload["success"] = False
             payload["error"] = (
                 "Refusing to apply without --yes. Re-run with --yes to confirm."
             )
             ctx.output(payload)
-            return
+            sys.exit(EXIT_ERROR)
         click.echo(
             f"Promoting '{source}' → '{into_branch}': "
             f"{add_count} new, {upd_count} updated default-namespace keys."
@@ -374,6 +383,8 @@ def sync_branch(
 
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_GIT_FAILED)
         return
 
     if result.success:

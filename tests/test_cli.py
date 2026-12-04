@@ -253,6 +253,72 @@ class TestBranchCommands:
             data = json.loads(result.output)
             assert "success" in data or "branch" in data
 
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    @pytest.mark.parametrize(
+        ("command", "exit_code"),
+        [
+            (["checkout", "missing"], 2),
+            (["merge", "missing"], 5),
+            (["sync-branch", "missing", "--yes"], 5),
+        ],
+    )
+    def test_missing_branch_exit_code(
+        self, runner, initialized_store, json_flag, command, exit_code
+    ):
+        """Test failures exit non-zero with and without --json."""
+        result = runner.invoke(cli, [*json_flag, "-s", initialized_store, *command])
+        assert result.exit_code == exit_code
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    def test_sync_branch_write_failure_exit_code(
+        self, runner, initialized_store, monkeypatch, json_flag
+    ):
+        """Test 'sync-branch' exits 5 when the write fails."""
+        from memoir.services.branch_service import BranchService
+        from memoir.services.models import MergeResult
+
+        def fake_promote(self, source, target, dry_run=False, **kwargs):
+            return MergeResult(
+                success=dry_run,
+                source_branch=source,
+                target_branch=target,
+                added_keys=["some.key"],
+                dry_run=dry_run,
+            )
+
+        monkeypatch.setattr(BranchService, "promote_branch", fake_promote)
+        result = runner.invoke(
+            cli, [*json_flag, "-s", initialized_store, "sync-branch", "feat", "--yes"]
+        )
+        assert result.exit_code == 5
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    def test_sync_branch_json_without_yes_exit_code(
+        self, runner, initialized_store, monkeypatch
+    ):
+        """Test 'sync-branch --json' exits 1 when it refuses to apply without --yes."""
+        from memoir.services.branch_service import BranchService
+        from memoir.services.models import MergeResult
+
+        def fake_promote(self, source, target, dry_run=False, **kwargs):
+            return MergeResult(
+                success=True,
+                source_branch=source,
+                target_branch=target,
+                added_keys=["some.key"],
+                dry_run=dry_run,
+            )
+
+        monkeypatch.setattr(BranchService, "promote_branch", fake_promote)
+        result = runner.invoke(
+            cli, ["--json", "-s", initialized_store, "sync-branch", "feat"]
+        )
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["success"] is False
+
     def test_merge_requires_source(self, runner, initialized_store):
         """Test 'merge' command requires source branch."""
         result = runner.invoke(cli, ["-s", initialized_store, "merge"])
