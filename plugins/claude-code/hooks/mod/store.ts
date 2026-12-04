@@ -89,7 +89,9 @@ export async function fingerprint(host: Host, store: string): Promise<string> {
   // or process merging this branch, say) must redraw it too.
   const mainMtime = head.branch && head.branch !== 'main' ? await mtime(host, `${store}/.git/refs/heads/main`) : 0
   const packedMtime = refMtime && (mainMtime || head.branch === 'main') ? 0 : await mtime(host, `${store}/.git/packed-refs`)
-  return `${head.branch ?? ''}:${headMtime}:${refMtime}:${mainMtime}:${packedMtime}`
+  // The Stop hook sets or clears the capture-failure marker without a commit when nothing was captured.
+  const captureMtime = await mtime(host, `${store}/.git/plugin-capture-error`)
+  return `${head.branch ?? ''}:${headMtime}:${refMtime}:${mainMtime}:${packedMtime}:${captureMtime}`
 }
 
 /** Which commits the Recent tab lists: on a branch, those not on `base` (after `since`, when main took a merge of the branch). */
@@ -135,6 +137,20 @@ export async function countCommits(
 }
 
 /** The user-facing memory count the shell hooks cache after every capture. */
+/**
+ * Why auto-capture is failing, from the marker the Stop hook sets while its
+ * `claude -p` call fails (`<epoch>\t<call>\t<reason>\t<first line>`), or null.
+ */
+export async function readCaptureError(host: Host, store: string): Promise<string | null> {
+  try {
+    const [, , reason, first] = (await readText(host, `${store}/.git/plugin-capture-error`)).split('\n')[0]!.split('\t')
+    if (!reason) return null
+    return first ? `${reason}: ${first}` : reason
+  } catch {
+    return null
+  }
+}
+
 export async function readMemoryCount(host: Host, store: string): Promise<number | null> {
   try {
     const first = (await readText(host, `${store}/.git/plugin-statusline-cache`)).split('\n')[0] ?? ''

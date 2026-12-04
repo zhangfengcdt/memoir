@@ -126,13 +126,22 @@ sys.stdout.write(''.join(parts))
     if [ -n "$EDITS_TEXT" ] && command -v claude &>/dev/null; then
       CC_SUMMARY_PROMPT=$(cat "$SCRIPT_DIR/prompts/code_change_summary.tmpl" 2>/dev/null || true)
       if [ -n "$CC_SUMMARY_PROMPT" ]; then
+        CC_ERR=$(mktemp -t memoir-stop-err.XXXXXX)
         SUMMARY=$(printf '%s' "$EDITS_TEXT" \
           | MEMOIR_NO_CAPTURE=1 MEMOIR_NO_METRICS=1 MEMOIR_NO_CODE_SUMMARY=1 CLAUDECODE= claude -p \
               --model haiku \
               --no-session-persistence \
               --no-chrome \
               --system-prompt "$CC_SUMMARY_PROMPT" \
-              2>/dev/null || true)
+              2>"$CC_ERR") && CC_RC=0 || CC_RC=$?
+        # An auth failure prints its message on stdout: don't summarize it.
+        if CC_REASON=$(claude_p_failure_reason "$CC_RC" "$SUMMARY"); then
+          record_capture_failure code_change_summary "$CC_REASON" "$SUMMARY" "$(cat "$CC_ERR" 2>/dev/null || true)"
+          SUMMARY=""
+        else
+          clear_capture_failure
+        fi
+        rm -f "$CC_ERR"
         # Strip surrounding whitespace and any preamble / quoting haiku adds,
         # then parse the <category> | <summary> format emitted by the model.
         CLEANED=$(printf '%s' "$SUMMARY" | python3 -c "
@@ -301,12 +310,22 @@ STOP_SYSTEM_PROMPT="${STOP_SYSTEM_PROMPT_TEMPLATE//\$\{TAXONOMY_BLOCK\}/$TAXONOM
 
 FACTS_TSV=""
 if command -v claude &>/dev/null; then
+  FACTS_ERR=$(mktemp -t memoir-stop-err.XXXXXX)
   FACTS_TSV=$(printf '%s' "$PARSED" | MEMOIR_NO_CAPTURE=1 CLAUDECODE= claude -p \
     --model haiku \
     --no-session-persistence \
     --no-chrome \
     --system-prompt "$STOP_SYSTEM_PROMPT" \
-    2>/dev/null || true)
+    2>"$FACTS_ERR") && FACTS_RC=0 || FACTS_RC=$?
+  # An auth failure ("Invalid API key · Fix external API key") lands on
+  # stdout: record it instead of treating it as an empty extraction (#201).
+  if FACTS_REASON=$(claude_p_failure_reason "$FACTS_RC" "$FACTS_TSV"); then
+    record_capture_failure stop_capture "$FACTS_REASON" "$FACTS_TSV" "$(cat "$FACTS_ERR" 2>/dev/null || true)"
+    FACTS_TSV=""
+  else
+    clear_capture_failure
+  fi
+  rm -f "$FACTS_ERR"
 fi
 
 if [ -z "$FACTS_TSV" ]; then

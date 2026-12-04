@@ -142,6 +142,14 @@ if [ -n "$CONCURRENT_WARN" ]; then
   status+=" · ${CONCURRENT_WARN}"
 fi
 
+# Auto-capture failing (#201): the Stop hook's `claude -p` call couldn't run,
+# usually an invalid ANTHROPIC_API_KEY. Shown once per session, on its own
+# line; the Stop hook clears it after the next call that works.
+CAPTURE_WARN=$(render_capture_failure_warning 2>/dev/null || true)
+if [ -n "$CAPTURE_WARN" ]; then
+  status+=$'\n'"${CAPTURE_WARN}"
+fi
+
 # Inject a short taxonomy snapshot as additionalContext so Claude sees what
 # kinds of memories exist without having to invoke the recall skill up front.
 # Reuses SUMMARY_JSON fetched above; filters the same scaffolding namespaces

@@ -156,6 +156,7 @@ export const register: Register = on => {
       for (const sha of [...contents.keys()]) if (!log.order.includes(sha)) contents.delete(sha)
 
       const memories = await store.readMemoryCount(host, path)
+      const captureError = await store.readCaptureError(host, path)
       const commits = await store.countCommits(host, path, { base, since })
       const commitsWithoutMetrics = await store.countCommits(host, path, { base, since }, false)
       const tree = await store.readTaxonomy(host, path)
@@ -200,6 +201,7 @@ export const register: Register = on => {
         memories,
         commits,
         commitsWithoutMetrics,
+        captureError,
       }))
       await update($, order, () => log.order)
       await update($, captures, () => log.entries.map(c => ({ ...c, content: contents.get(c.sha) ?? null })))

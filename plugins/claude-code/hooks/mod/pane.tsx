@@ -162,6 +162,7 @@ export function renderPane(view: PaneView): RenderElement {
           []
         )}
       </Box>
+      {status.captureError ? <Text color="red">{fmt.captureWarning(status.captureError)}</Text> : []}
       </Box>
     </Box>
   )

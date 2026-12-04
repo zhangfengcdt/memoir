@@ -74,3 +74,8 @@ if [ -n "$COUNT" ]; then
 else
   printf ' | Memoir: %s' "$BRANCH"
 fi
+
+# Set by the Stop hook while its `claude -p` call fails (#201).
+if [ -f "$STORE/.git/plugin-capture-error" ]; then
+  printf ' · capture failing'
+fi

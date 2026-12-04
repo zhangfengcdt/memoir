@@ -112,6 +112,10 @@ type World = {
   /** `rev-list --count` without the metrics writes. */
   countNoMetrics: string
   cache: string
+  /** `.git/plugin-capture-error`, set by the Stop hook while `claude -p` fails. */
+  captureError: string
+  /** Its mtime: the Stop hook writes or removes it without a commit. */
+  captureMtime: number
   head: string
   settings: Record<string, unknown>
   surfaces: string[]
@@ -139,6 +143,8 @@ function world(on: On, overrides: Partial<World> = {}) {
     count: '61\n',
     countNoMetrics: '61\n',
     cache: '18\n',
+    captureError: '',
+    captureMtime: 0,
     head: 'ref: refs/heads/main\n',
     settings: {},
     surfaces: ['terminal'],
@@ -162,10 +168,10 @@ function world(on: On, overrides: Partial<World> = {}) {
   on('ui.open', () => ({ value: (w.placed ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' }) as never }))
   on('fs.exists', () => ({ value: w.exists }))
   on('fs.stat', ($, e) => ({
-    value: { kind: 'file', size: 1, mtimeMs: e.path.endsWith('refs/heads/main') ? w.mainMtime : w.mtime, isLink: false },
+    value: { kind: 'file', size: 1, mtimeMs: e.path.endsWith('refs/heads/main') ? w.mainMtime : e.path.endsWith('plugin-capture-error') ? w.captureMtime : w.mtime, isLink: false },
   }))
   on('fs.read', ($, e) => ({
-    value: e.path.endsWith('/HEAD') ? w.head : e.path.endsWith('plugin-statusline-cache') ? w.cache : '',
+    value: e.path.endsWith('/HEAD') ? w.head : e.path.endsWith('plugin-statusline-cache') ? w.cache : e.path.endsWith('plugin-capture-error') ? w.captureError : '',
   }))
   on('process.run', ($, e) => {
     w.runs.push([...e.argv])
@@ -316,6 +322,10 @@ test('hintTail and textSummary', () => {
   expect(fmt.statusLine({ ...status, branch: 'feat/x', commits: 1 })).toBe('feat/x · 18 memories · +1 change')
   expect(fmt.statusLine({ ...status, branch: 'feat/x', commits: null })).toBe('feat/x · 18 memories')
   expect(fmt.hintTail({ ...status, store: null }, 0)).toBeUndefined()
+  // While the Stop hook's `claude -p` fails (#201) the hint line and the summary say so.
+  const failing = { ...status, captureError: 'auth error: Invalid API key · Fix external API key' }
+  expect(fmt.hintTail(failing, 0)).toBe('memoir: main · 18 memories · capture failing')
+  expect(fmt.textSummary(failing, [], 0)).toContain('auto-capture is failing (claude -p auth error: Invalid API key · Fix external API key)')
   expect(fmt.textSummary({ ...status, store: null }, [], 0)).toBe('No memoir store for this folder.')
   expect(fmt.usesStatuslineScript({ statusLine: { type: 'command', command: 'x | bash ~/p/scripts/statusline.sh' } })).toBe(true)
   expect(fmt.usesStatuslineScript({ statusLine: { type: 'command', command: 'starship' } })).toBe(false)
@@ -945,4 +955,21 @@ test('on a branch, the all-branches view leaves that branch to the list above it
   expect(await ui.find({ type: 'Button', key: 'mem-knowledge.technical.build' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'mem-feat/x-knowledge.technical.build' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'mem-feat/old-a.b.c' })).toBeDefined()
+})
+
+test('the pane says when auto-capture is failing, and stops once the Stop hook clears the marker', async ($, on) => {
+  const { w, clock } = await boot($, on, {
+    captureError: '1700000000\tstop_capture\tauth error\tInvalid API key · Fix external API key\n',
+    captureMtime: 1500,
+  })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /^auto-capture is failing \(claude -p auth error: Invalid API key · Fix external API key\)\. Check ANTHROPIC_API_KEY or run \/login\.$/ })).toBeDefined()
+
+  // The next good call removes the marker; no commit needed for the pane to notice.
+  await ui.unmount()
+  w.captureError = ''
+  w.captureMtime = 0
+  await clock.advance(3000)
+  const after = await $.ui.mount(PANE)
+  expect(await after.find({ type: 'Text', text: /auto-capture is failing/ })).toBeUndefined()
 })
