@@ -45,7 +45,7 @@ done
 # separate version groups). This pin is the plugin's downstream constraint
 # against the published package; bump it deliberately after verifying the
 # new release works with the current plugin.
-MEMOIR_AI_PIN="0.2.9"
+MEMOIR_AI_PIN="0.3.0"
 
 if command -v memoir &>/dev/null; then
   MEMOIR_CMD="memoir"
