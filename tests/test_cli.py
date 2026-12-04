@@ -587,6 +587,26 @@ class TestMemoryCommands:
             assert data["success"] is False
             assert "invalid x-api-key" in data["error"]
 
+    def test_remember_interactive_classifier_failure(
+        self, runner, initialized_store, monkeypatch
+    ):
+        """Test 'remember --interactive' exits with an error when the classifier fails."""
+        from memoir.cli.main import EXIT_CLASSIFICATION_FAILED
+        from memoir.services.memory_service import MemoryService
+
+        class FailingLLM:
+            async def ainvoke(self, *_args, **_kwargs):
+                raise RuntimeError("invalid x-api-key")
+
+        monkeypatch.setattr(MemoryService, "_get_llm", lambda self: FailingLLM())
+
+        result = runner.invoke(
+            cli, ["-s", initialized_store, "remember", "--interactive", "some fact"]
+        )
+
+        assert result.exit_code == EXIT_CLASSIFICATION_FAILED
+        assert "invalid x-api-key" in result.output
+
     def test_recall_requires_query(self, runner, initialized_store):
         """Test 'recall' command requires query argument."""
         result = runner.invoke(cli, ["-s", initialized_store, "recall"])
