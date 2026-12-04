@@ -299,9 +299,14 @@ function failure(result: ProcessRunResult | null, what: string): string | null {
   return `${what} failed${detail ? `: ${detail}` : ''}`
 }
 
-/** Delete `key` on the checked-out branch; the error text on failure, else null. */
+/**
+ * Delete `key` on the checked-out branch; the error text on failure, else null.
+ * A key that is already gone (another session deleted it) is not a failure.
+ */
 export async function forgetKey(host: Host, store: string, key: string): Promise<string | null> {
   const result = await exec(host, [...cli(host, store), 'forget', '-n', 'default', '--force', '--', key], store, WRITE_TIMEOUT_MS)
+  // The CLI exits 2 with "not found" for a missing key.
+  if (result && result.exitCode === 2 && /not found/i.test(result.stdout + result.stderr)) return null
   return failure(result, `forget ${key}`)
 }
 
