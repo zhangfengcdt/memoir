@@ -324,6 +324,24 @@ class MemoryService(BaseService):
                 return_prompt=True,
             )
 
+            if result.error:
+                # Don't store under the fallback key when the classifier call failed.
+                step_timings["step2_classification"] = round(
+                    time.time() - step2_start, 3
+                )
+                step_timings["total_remember"] = round(time.time() - remember_start, 3)
+                return RememberResult(
+                    success=False,
+                    key="",
+                    keys=[],
+                    confidence=0.0,
+                    reasoning=result.reasoning,
+                    timings=step_timings,
+                    namespace=namespace,
+                    content=content,
+                    error=result.error,
+                )
+
             confidence = result.confidence
 
             if result.paths and len(result.paths) > 1:

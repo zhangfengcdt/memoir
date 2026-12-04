@@ -124,6 +124,27 @@ class TestMemoryServiceForget:
         assert isinstance(result_dict, dict)
 
 
+class TestMemoryServiceRememberClassifierFailure:
+    """Test remember when the classifier call fails."""
+
+    @pytest.mark.asyncio
+    async def test_failed_classification_is_not_stored(
+        self, memory_service, monkeypatch
+    ):
+        class FailingLLM:
+            async def ainvoke(self, *_args, **_kwargs):
+                raise RuntimeError("invalid x-api-key")
+
+        monkeypatch.setattr(memory_service, "_get_llm", lambda: FailingLLM())
+
+        result = await memory_service.remember("some fact")
+
+        assert result.success is False
+        assert "invalid x-api-key" in result.error
+        got = memory_service.get(["context.current.session"])
+        assert got.items[0]["found"] is False
+
+
 class TestMemoryServiceRemember:
     """Test remember functionality.
 

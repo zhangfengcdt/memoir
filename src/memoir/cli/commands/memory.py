@@ -46,7 +46,7 @@ def _print_conflict(conflict: dict) -> None:
     )
 
 
-def _handle_interactive(service, namespace, content, paths_list, replace):
+def _handle_interactive(ctx, service, namespace, content, paths_list, replace):
     """Probe with REJECT (fresh keys are written, occupied keys come back as
     conflicts), then prompt per conflict and re-issue the chosen write."""
     result = asyncio.run(
@@ -58,6 +58,8 @@ def _handle_interactive(service, namespace, content, paths_list, replace):
             merge_policy="reject",
         )
     )
+    if not result.success and not result.conflicts:
+        ctx.error(result.error or "Failed to store memory", EXIT_CLASSIFICATION_FAILED)
     conflict_keys = {c["key"] for c in (result.conflicts or [])}
     for key in result.keys:
         if key not in conflict_keys:
@@ -324,7 +326,7 @@ def remember(
         with branch_service.routed_to(branch, auto_create=True):
             if interactive:
                 _handle_interactive(
-                    service, effective_namespace, content, paths_list, replace
+                    ctx, service, effective_namespace, content, paths_list, replace
                 )
                 return
 
@@ -340,6 +342,8 @@ def remember(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if result.error:
+                sys.exit(EXIT_CLASSIFICATION_FAILED)
         else:
             _render_remember_result(ctx, result)
     except Exception as e:
