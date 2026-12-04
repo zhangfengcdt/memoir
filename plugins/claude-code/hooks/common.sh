@@ -710,6 +710,92 @@ write_statusline_cache() {
   printf '%s\n' "$count" > "$MEMOIR_STORE_PATH/.git/plugin-statusline-cache" 2>/dev/null || true
 }
 
+# --- auto-capture failure tracking (claude -p) ---
+#
+# The Stop hook's `claude -p` calls used to fail silently: with an invalid
+# ANTHROPIC_API_KEY the CLI prints "Invalid API key · Fix external API key"
+# on stdout and every turn's capture is dropped, while the LLM-free metrics
+# write keeps the store looking healthy. These helpers record the failure so
+# SessionStart, the status line and /memoir:pane can say so.
+#
+#   <store>/.git/plugin-capture-error       marker: "<epoch>\t<call>\t<reason>\t<first line>"
+#                                           present while capture is failing,
+#                                           removed after the next good call.
+#   <store>/.git/plugin-capture-errors.log  append-only log (last 200 lines),
+#                                           one line per failed call.
+#
+# Never logs the key itself: only the CLI's first output line, with anything
+# shaped like an Anthropic key masked.
+_capture_error_file() { printf '%s' "$MEMOIR_STORE_PATH/.git/plugin-capture-error"; }
+_capture_error_log() { printf '%s' "$MEMOIR_STORE_PATH/.git/plugin-capture-errors.log"; }
+
+# Output lines `claude -p` prints instead of a model reply when it can't
+# authenticate. Matched only on a line with no tab, so a captured fact that
+# merely mentions API keys (`<path>\t<fact>`) never counts.
+_CLAUDE_AUTH_ERROR_RE='Invalid API key|Please run /login|OAuth token has expired|authentication_error|API Error: 401'
+
+# claude_p_failure_reason <exit_code> <stdout> — print why a `claude -p` call
+# failed ("auth error" / "exit N") and return 0, or return 1 when it succeeded.
+claude_p_failure_reason() {
+  local rc="$1" out="$2" first
+  first=$(printf '%s\n' "$out" | head -n1)
+  if [[ "$first" != *$'\t'* ]] && printf '%s' "$first" | grep -qE "$_CLAUDE_AUTH_ERROR_RE"; then
+    printf 'auth error'
+    return 0
+  fi
+  if [ "$rc" != "0" ]; then
+    printf 'exit %s' "$rc"
+    return 0
+  fi
+  return 1
+}
+
+# record_capture_failure <call> <reason> <stdout> [stderr] — log the failure
+# and set the marker. <call> names the hook step (stop_capture,
+# code_change_summary).
+record_capture_failure() {
+  [ ! -d "$MEMOIR_STORE_PATH/.git" ] && return 0
+  local call="$1" reason="$2" out="$3" err="${4:-}" first log
+  first=$(printf '%s\n%s\n' "$out" "$err" | grep -m1 -v '^[[:space:]]*$' || true)
+  # Mask anything key-shaped, flatten tabs, keep it short.
+  first=$(printf '%s' "$first" | sed -E 's/sk-ant-[A-Za-z0-9_-]+/sk-ant-***/g' | tr '\t' ' ' | cut -c1-200)
+  [ -z "$first" ] && first="(no output)"
+  printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$call" "$reason" "$first" \
+    > "$(_capture_error_file)" 2>/dev/null || true
+  log=$(_capture_error_log)
+  printf '%s\tstop.sh\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$call" "$reason" "$first" \
+    >> "$log" 2>/dev/null || true
+  if [ "$(wc -l < "$log" 2>/dev/null || echo 0)" -gt 200 ]; then
+    tail -n 200 "$log" > "$log.tmp" 2>/dev/null && mv "$log.tmp" "$log" 2>/dev/null || true
+  fi
+}
+
+# clear_capture_failure — a `claude -p` call just worked: drop the marker.
+clear_capture_failure() {
+  rm -f "$(_capture_error_file)" 2>/dev/null || true
+}
+
+# render_capture_failure_warning — the SessionStart line for a set marker, or
+# nothing. Names ANTHROPIC_API_KEY (never its value) when it is set, since it
+# takes priority over /login.
+render_capture_failure_warning() {
+  local file reason first hint
+  file=$(_capture_error_file)
+  [ -f "$file" ] || return 0
+  IFS=$'\t' read -r _ _ reason first < "$file" || true
+  [ -z "${reason:-}" ] && return 0
+  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+    hint="ANTHROPIC_API_KEY is set and takes priority over /login: check or unset it."
+  else
+    hint="Run /login."
+  fi
+  if [ "$reason" = "auth error" ]; then
+    printf '[memoir] auto-capture is failing: claude -p auth error (%s). %s' "$first" "$hint"
+  else
+    printf '[memoir] auto-capture is failing: claude -p %s (%s). See %s.' "$reason" "$first" "$(_capture_error_log)"
+  fi
+}
+
 # compute_user_memory_count — returns the user-facing memory count (total
 # minus memoir's internal taxonomy:* namespaces). Shared between session-start
 # and stop so both surface the same number in the statusline cache.

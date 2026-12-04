@@ -36,6 +36,8 @@ export type MemoirStatus = {
   commits: number | null
   /** The same count without the `metrics.*` writes: what the Recent tab lists while metrics are hidden. */
   commitsWithoutMetrics: number | null
+  /** While the Stop hook's `claude -p` call fails (an invalid ANTHROPIC_API_KEY, say): its reason and first output line. */
+  captureError?: string | null
 }
 
 /** One `metrics.turn.<branch>` accumulator the Stop hook maintains. */

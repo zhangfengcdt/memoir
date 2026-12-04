@@ -115,12 +115,18 @@ export function statusLine(status: MemoirStatus, showMetrics = true): string {
   return parts.join(' · ')
 }
 
+/** What the pane says while the Stop hook's `claude -p` call fails. */
+export function captureWarning(error: string): string {
+  return `auto-capture is failing (claude -p ${error}). Check ANTHROPIC_API_KEY or run /login.`
+}
+
 /** The hint-line suffix, or undefined when there is nothing to show. */
 export function hintTail(status: MemoirStatus, fresh: number): string | undefined {
   if (!status.store || !status.branch) return undefined
   const parts = [`memoir: ${status.branch}`]
   if (status.memories !== null) parts.push(plural(status.memories, 'memory', 'memories'))
   if (fresh > 0) parts.push(`+${fresh} this turn`)
+  if (status.captureError) parts.push('capture failing')
   return parts.join(' · ')
 }
 
@@ -222,6 +228,7 @@ export function textSummary(
   if (!status.store) return 'No memoir store for this folder.'
   // The list below leaves metrics writes out, so the count does too.
   const lines = [`memoir: ${statusLine(status, false)}`]
+  if (status.captureError) lines.push(captureWarning(status.captureError))
   const shown = visibleCaptures(captures, false).slice(0, limit)
   if (shown.length === 0) {
     lines.push('No captures yet.')
