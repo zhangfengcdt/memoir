@@ -86,6 +86,32 @@ def _service(ctx: MemoirContext, remote: str = "origin"):
         ctx.error(e.message, e.code)
 
 
+def _progress(ctx: MemoirContext) -> Callable[[int, int], None] | None:
+    """A ``downloading chunks: N / M`` line on stderr, redrawn in place, for a
+    terminal only: never with --json or -q, never into a pipe or log."""
+    import sys
+    import threading
+    import time
+
+    if ctx.json_output or ctx.quiet or not sys.stderr.isatty():
+        return None
+    lock = threading.Lock()
+    last = [0.0]
+
+    def show(done: int, total: int) -> None:
+        with lock:
+            now = time.monotonic()
+            if done < total and now - last[0] < 0.2:
+                return
+            last[0] = now
+            sys.stderr.write(f"\rdownloading chunks: {done:,} / {total:,}")
+            if done >= total:
+                sys.stderr.write("\n")
+            sys.stderr.flush()
+
+    return show
+
+
 REMOTE_OPTION_HELP = "Cloud remote to use (default: origin); see `memoir remote list`"
 
 
@@ -371,7 +397,9 @@ def fetch(ctx: MemoirContext, remote_name: str):
     """
     _require_cloud(ctx)
     _require_store(ctx)
-    result = _run(ctx, lambda: _service(ctx, remote_name).fetch())
+    service = _service(ctx, remote_name)
+    service.progress = _progress(ctx)
+    result = _run(ctx, service.fetch)
     ctx.success(
         f"fetched {len(result.remote_refs)} remote refs, "
         f"{result.chunks_downloaded} new chunks from {result.address}",
@@ -447,6 +475,7 @@ def pull(
     _require_cloud(ctx)
     _require_store(ctx, create=True)
     service = _service(ctx, remote_name)
+    service.progress = _progress(ctx)
     linked = False
     if address is not None:
         linked = _run(ctx, lambda: service.ensure_linked(address, url))

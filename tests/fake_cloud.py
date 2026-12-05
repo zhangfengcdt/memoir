@@ -9,7 +9,8 @@ with GitHub-style ``<owner>/<store>`` addressing:
   ``GET /stores``, ``GET /stores/by-name/{owner}/{store}`` (404 for unknown
   **or** not-owned)
 - ``POST /{owner}/{store}/chunks/negotiate``, ``GET /{owner}/{store}/chunks``,
-  ``PUT|GET /{owner}/{store}/chunks/{hash}``, ``POST /{owner}/{store}/chunks/batch``
+  ``PUT|GET /{owner}/{store}/chunks/{hash}``, ``POST /{owner}/{store}/chunks/batch``,
+  ``POST /{owner}/{store}/chunks/fetch`` (batch download)
   (multipart; ``stored`` / ``existing`` / ``rejected`` exactly like production)
 - ``GET /{owner}/{store}/info/refs``, ``POST .../git-receive-pack``,
   ``POST .../git-upload-pack`` — delegated to the real ``git http-backend``
@@ -99,6 +100,15 @@ class FakeCloudState:
     # (a server that misadvertised); `advertise_gzip=False` is an old server.
     advertise_gzip: bool = True
     reject_gzip: bool = False
+    # Batch download: `advertise_fetch=False` is an older server (per-chunk
+    # GETs only); `fetch_route=False` advertises but answers 404 (a newer
+    # gateway in front of an older sync service); `fetch_max_chunks` holds
+    # the rest back as `more`; `fetch_lost` hashes are listed but unreadable.
+    advertise_fetch: bool = True
+    fetch_route: bool = True
+    fetch_max_chunks: int | None = None
+    fetch_lost: set[str] = field(default_factory=set)
+    fetch_calls: int = 0
     # Device login (`memoir login`, issue #168): polls answer "pending" this
     # many times, then `login_outcome` ("approved" | "denied" | "expired").
     login_pending_polls: int = 1
@@ -206,6 +216,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/chunks" in self.path or "/info/refs" in self.path
         ):
             self.send_header("Memoir-Accept-Encoding", "gzip")
+        if self.state.advertise_fetch and "/chunks" in self.path:
+            self.send_header("Memoir-Chunk-Fetch", "1")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -571,6 +583,9 @@ class _Handler(BaseHTTPRequestHandler):
         if tail == "chunks/batch" and self.command == "POST":
             self._batch(store_chunks, body)
             return
+        if tail == "chunks/fetch" and self.command == "POST" and self.state.fetch_route:
+            self._fetch(store_chunks, body)
+            return
         if tail == "chunks" and self.command == "GET":
             limit = int(query.get("limit", ["1000"])[0])
             if self.state.page_size:
@@ -612,6 +627,42 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send(200, data, "application/octet-stream")
                 return
         self._json(404, {"detail": "unknown chunk route"})
+
+    def _fetch(self, store_chunks: dict[str, bytes], body: bytes) -> None:
+        """The batch download framing memoir-cloud answers: zlib for even
+        positions, raw for odd ones, so the client reads both encodings."""
+        import zlib
+
+        with self.state.lock:
+            self.state.fetch_calls += 1
+        hashes = list(dict.fromkeys(json.loads(body or b"{}").get("hashes", [])))
+        if len(hashes) > 1000:
+            self._json(422, {"detail": "too many hashes"})
+            return
+        out = [b"MEMOIR-CHUNKS 1\n"]
+        missing: list[str] = []
+        more: list[str] = []
+        sent = 0
+        for i, h in enumerate(hashes):
+            data = store_chunks.get(h)
+            if data is None or h in self.state.fetch_lost:
+                missing.append(h)
+                continue
+            if (
+                self.state.fetch_max_chunks is not None
+                and sent >= self.state.fetch_max_chunks
+            ):
+                more.append(h)
+                continue
+            packed, encoding = (
+                (zlib.compress(data), "zlib") if i % 2 == 0 else (data, "raw")
+            )
+            out.append(f"{h} {encoding} {len(packed)}\n".encode() + packed)
+            sent += 1
+        out.append(
+            b"END " + json.dumps({"missing": missing, "more": more}).encode() + b"\n"
+        )
+        self._send(200, b"".join(out), "application/x-memoir-chunks")
 
     def _batch(self, store_chunks: dict[str, bytes], body: bytes) -> None:
         st = self.state
