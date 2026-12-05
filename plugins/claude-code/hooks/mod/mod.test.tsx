@@ -132,6 +132,20 @@ type World = {
   mergedAt: string
   /** Subjects of the branch's commits after that merge. */
   afterMerge: string
+  /** `git remote get-url origin`; empty when no cloud remote is linked. */
+  remote: string
+  /** `rev-list --left-right --count <branch>...origin/<branch>`; empty when the cloud has no copy of the branch. */
+  tracking: string
+  /** mtime of `.git/FETCH_HEAD`; 0 when the store never fetched. */
+  fetchMtime: number
+  /** `memoir fetch` fails with this error; empty when it succeeds. */
+  fetchError: string
+  /** What `rev-list --left-right` answers once a fetch succeeds. */
+  trackingAfterFetch: string
+  /** `memoir diff main HEAD` finds nothing: the branch holds exactly main's memories. */
+  noChanges: boolean
+  /** While set, `memoir fetch` hangs until it resolves: a slow network. */
+  fetchGate: Promise<void> | null
   runs: string[][]
 }
 
@@ -156,6 +170,13 @@ function world(on: On, overrides: Partial<World> = {}) {
     oldCli: false,
     mergedAt: '',
     afterMerge: '',
+    remote: '',
+    tracking: '',
+    fetchMtime: 0,
+    fetchError: '',
+    trackingAfterFetch: '',
+    fetchGate: null,
+    noChanges: false,
     runs: [],
     ...overrides,
   }
@@ -168,19 +189,46 @@ function world(on: On, overrides: Partial<World> = {}) {
   on('ui.open', () => ({ value: (w.placed ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' }) as never }))
   on('fs.exists', () => ({ value: w.exists }))
   on('fs.stat', ($, e) => ({
-    value: { kind: 'file', size: 1, mtimeMs: e.path.endsWith('refs/heads/main') ? w.mainMtime : e.path.endsWith('plugin-capture-error') ? w.captureMtime : w.mtime, isLink: false },
+    value: {
+      kind: 'file',
+      size: 1,
+      mtimeMs: e.path.endsWith('refs/heads/main')
+        ? w.mainMtime
+        : e.path.endsWith('plugin-capture-error')
+          ? w.captureMtime
+          : e.path.endsWith('FETCH_HEAD')
+            ? w.fetchMtime
+            : w.mtime,
+      isLink: false,
+    },
   }))
   on('fs.read', ($, e) => ({
     value: e.path.endsWith('/HEAD') ? w.head : e.path.endsWith('plugin-statusline-cache') ? w.cache : e.path.endsWith('plugin-capture-error') ? w.captureError : '',
   }))
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     w.runs.push([...e.argv])
+    if (w.fetchGate && e.argv[e.argv.length - 1] === 'fetch') await w.fetchGate
     const argv = e.argv.join(' ')
     let stdout = ''
     let exitCode = 0
     if (argv.includes('derive-store-path.sh')) {
       stdout = w.store ?? ''
       exitCode = w.store === null ? 1 : 0
+    } else if (argv.includes('remote get-url origin')) {
+      stdout = w.remote
+      exitCode = w.remote ? 0 : 2
+    } else if (argv.includes('--left-right')) {
+      stdout = w.tracking
+      exitCode = w.tracking ? 0 : 128
+    } else if (e.argv[e.argv.length - 1] === 'fetch') {
+      if (w.fetchError) {
+        stdout = JSON.stringify({ success: false, error: w.fetchError, code: 1 })
+        exitCode = 1
+      } else {
+        w.fetchMtime = 1700000390_000
+        if (w.trackingAfterFetch) w.tracking = w.trackingAfterFetch
+        stdout = JSON.stringify({ success: true, remote_refs: ['origin/main'], chunks_downloaded: 0 })
+      }
     } else if (argv.includes('rev-list')) stdout = argv.includes('--invert-grep') ? w.countNoMetrics : w.count
     else if (argv.includes('for-each-ref')) stdout = REFS
     else if (argv.includes(' diff main feat/old')) stdout = w.oldCli ? JSON.stringify({ from: 'main', to: 'feat/old', diff: '' }) : OLD_CHANGES_JSON
@@ -213,7 +261,12 @@ function world(on: On, overrides: Partial<World> = {}) {
             diff: '',
             changes: [{ namespace: 'default', key: 'workflow.coding.gates', operation: 'modified', old: { content: 'Run make test before every commit' }, new: { content: CONTENT['workflow.coding.gates'] } }],
           })
-    } else if (argv.includes(' diff ')) stdout = w.oldCli ? JSON.stringify({ from: 'main', to: 'HEAD', diff: '' }) : CHANGES_JSON
+    } else if (argv.includes(' diff '))
+      stdout = w.oldCli
+        ? JSON.stringify({ from: 'main', to: 'HEAD', diff: '' })
+        : w.noChanges
+          ? JSON.stringify({ from: 'main', to: 'HEAD', diff: '', changes: [] })
+          : CHANGES_JSON
     else if (argv.includes(' forget ') || argv.includes(' remember ') || argv.includes(' checkout ')) stdout = JSON.stringify({ success: true })
     else if (argv.includes(' merge ')) stdout = JSON.stringify({ success: true, conflicts: ['default:knowledge.decisions.architecture'], commit_hash: 'abc' })
     return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -642,6 +695,30 @@ test('memories tab (the default): on a branch every key, the ones that differ fr
   expect(await ui.find({ type: 'Button', key: 'metrics' })).toBeUndefined()
 })
 
+test('differences only: off main the keys inherited unchanged from main can be hidden, and shown again', async ($, on) => {
+  await boot($, on, { head: 'ref: refs/heads/feat/x\n' })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
+  await ui.press({ key: 'diff-only' })
+  expect(await ui.find({ type: 'Button', key: 'diff-only', text: 'differences only (on)' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-knowledge.technical.build' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-knowledge.decisions.architecture' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-preferences.tools.git' })).toBeDefined()
+  // The summary still counts every memory on the branch.
+  expect(await ui.find({ type: 'Text', text: /^3 memories · 3 differ from main/ })).toBeDefined()
+  await ui.press({ key: 'diff-only' })
+  expect(await ui.find({ type: 'Button', key: 'diff-only', text: 'differences only (off)' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
+})
+
+test('differences only on a branch that matches main says so', async ($, on) => {
+  await boot($, on, { head: 'ref: refs/heads/feat/x\n', noChanges: true })
+  const ui = await $.ui.mount(PANE)
+  await ui.press({ key: 'diff-only' })
+  expect(await ui.find({ type: 'Text', text: 'Nothing differs from main.' })).toBeDefined()
+})
+
 test('a key opens to its change; forgetting or restoring it asks once more, then writes through the CLI', async ($, on) => {
   const { w } = await boot($, on, { head: 'ref: refs/heads/feat/x\n' })
   const ui = await $.ui.mount(PANE)
@@ -697,6 +774,8 @@ test('memories tab on main lists everything; a key shows its value and can be fo
   expect(await ui.find({ type: 'Button', key: 'mem-workflow.coding.gates' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'merge' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'pull' })).toBeUndefined()
+  // On main nothing differs from main: no `differences only` toggle.
+  expect(await ui.find({ type: 'Button', key: 'diff-only' })).toBeUndefined()
   expect(w.runs.some(argv => argv.includes('diff'))).toBe(false)
   expect(w.runs.some(argv => argv.includes('main..HEAD'))).toBe(false)
 
@@ -976,4 +1055,146 @@ test('the pane says when auto-capture is failing, and stops once the Stop hook c
   await clock.advance(3000)
   const after = await $.ui.mount(PANE)
   expect(await after.find({ type: 'Text', text: /auto-capture is failing/ })).toBeUndefined()
+})
+
+// --- cloud remote -------------------------------------------------------------
+
+const CLOUD = { address: 'zhang/memoir', tracked: true, ahead: 0, behind: 0, fetchedAt: 1700000100 }
+const IDLE = { running: false, error: null }
+
+test('cloud rules: the remote address, the left/right counts, the hint mark and the header line', () => {
+  expect(fmt.parseRemoteAddress('https://cloud.example.com/zhang/memoir\n')).toBe('zhang/memoir')
+  expect(fmt.parseRemoteAddress('https://cloud.example.com/api/v1/zhang/memoir/')).toBe('zhang/memoir')
+  expect(fmt.parseRemoteAddress('https://cloud.example.com/sync/abc/def')).toBeNull() // legacy id-based URL
+  expect(fmt.parseRemoteAddress('https://cloud.example.com/only')).toBeNull()
+  expect(fmt.parseRemoteAddress('')).toBeNull()
+  expect(fmt.parseLeftRight('3\t1\n')).toEqual({ left: 3, right: 1 })
+  expect(fmt.parseLeftRight('61\n')).toBeNull()
+
+  expect(fmt.cloudMark(null)).toBeNull()
+  expect(fmt.cloudMark(CLOUD)).toBeNull()
+  expect(fmt.cloudMark({ ...CLOUD, ahead: 3 })).toBe('↑3')
+  expect(fmt.cloudMark({ ...CLOUD, behind: 2 })).toBe('↓2')
+  expect(fmt.cloudMark({ ...CLOUD, ahead: 3, behind: 2 })).toBe('⇅ 3/2')
+  expect(fmt.cloudMark({ ...CLOUD, tracked: false })).toBeNull()
+
+  const now = 1700000400_000
+  expect(fmt.cloudLine(null, 'main', IDLE, now)).toEqual({ text: 'cloud: not linked · /memoir:push creates a cloud store', tone: 'none' })
+  expect(fmt.cloudLine(CLOUD, 'main', IDLE, now)).toEqual({ text: 'cloud zhang/memoir · in sync · fetched 5 min ago', tone: 'ok' })
+  expect(fmt.cloudLine({ ...CLOUD, ahead: 1 }, 'main', IDLE, now).text).toBe('cloud zhang/memoir · ↑ 1 commit to push · fetched 5 min ago')
+  expect(fmt.cloudLine({ ...CLOUD, behind: 4 }, 'main', IDLE, now).text).toBe('cloud zhang/memoir · ↓ 4 commits to pull · fetched 5 min ago')
+  expect(fmt.cloudLine({ ...CLOUD, ahead: 2, behind: 1 }, 'main', IDLE, now)).toEqual({
+    text: 'cloud zhang/memoir · diverged: 2 commits to push, 1 commit to pull · fetched 5 min ago',
+    tone: 'warning',
+  })
+  expect(fmt.cloudLine({ ...CLOUD, tracked: false }, 'feat/x', IDLE, now).text).toBe('cloud zhang/memoir · feat/x not pushed yet · fetched 5 min ago')
+  expect(fmt.cloudLine({ ...CLOUD, tracked: false, fetchedAt: null }, 'feat/x', IDLE, now).text).toBe(
+    'cloud zhang/memoir · feat/x not fetched yet · never fetched',
+  )
+  expect(fmt.cloudLine(CLOUD, 'main', { running: true, error: null }, now)).toEqual({ text: 'cloud zhang/memoir · fetching…', tone: 'pending' })
+  expect(fmt.cloudLine(CLOUD, 'main', { running: false, error: 'run `memoir login`' }, now)).toEqual({
+    text: 'cloud zhang/memoir · fetch failed: run `memoir login`',
+    tone: 'error',
+  })
+
+  const status = { store: STORE, branch: 'main', head: sha(3), memories: 18, commits: 61, commitsWithoutMetrics: 40 }
+  expect(fmt.hintTail({ ...status, cloud: { ...CLOUD, ahead: 3 } }, 1)).toBe('memoir: main · 18 memories · +1 this turn · ↑3')
+  expect(fmt.textSummary({ ...status, cloud: CLOUD }, [], 1700000400_000)).toContain('cloud zhang/memoir · in sync · fetched 5 min ago')
+})
+
+test('no cloud remote: the pane says how to create one, and opening it makes no network call', async ($, on) => {
+  const { w } = await boot($, on)
+  await runCommand($)
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud: not linked · /memoir:push creates a cloud store' })).toBeDefined()
+  expect(await ui.find({ key: 'fetch' })).toBeUndefined()
+  expect(w.runs.some(argv => argv[argv.length - 1] === 'fetch')).toBe(false)
+})
+
+test('a linked remote: opening the pane fetches once, then the header and the hint show where the branch stands', async ($, on) => {
+  drawHint(on)
+  const { w, clock } = await boot($, on, {
+    remote: 'https://cloud.example.com/zhang/memoir\n',
+    tracking: '0\t0\n',
+    fetchMtime: 1700000100_000,
+    trackingAfterFetch: '2\t0\n',
+  })
+  // Before the pane opens nothing has touched the network: the line is as of the last fetch.
+  expect(w.runs.some(argv => argv[argv.length - 1] === 'fetch')).toBe(false)
+  let ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · in sync · fetched 5 min ago' })).toBeDefined()
+  await ui.unmount()
+
+  await runCommand($)
+  await clock.settle()
+  const fetches = w.runs.filter(argv => argv[argv.length - 1] === 'fetch')
+  expect(fetches).toHaveLength(1)
+  expect(fetches[0]![1]).toContain('scripts/memoir-cli.sh')
+
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · ↑ 2 commits to push · fetched just now' })).toBeDefined()
+  const hint = await $.ui.mount(HINT)
+  expect((await hint.find({ type: 'Text' }))?.text).toBe('memoir: main · 18 memories · ↑2')
+})
+
+test('a failed fetch says why on the cloud line, and f tries again', async ($, on) => {
+  const { w, clock } = await boot($, on, {
+    remote: 'https://cloud.example.com/zhang/memoir\n',
+    tracking: '0\t1\n',
+    fetchMtime: 1700000100_000,
+    fetchError: 'memoir cloud needs a login: run `memoir login`',
+  })
+  await runCommand($)
+  await clock.settle()
+  let ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · fetch failed: memoir cloud needs a login: run `memoir login`' })).toBeDefined()
+
+  w.fetchError = ''
+  await ui.press({ key: 'fetch' })
+  await clock.settle()
+  await ui.unmount()
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · ↓ 1 commit to pull · fetched just now' })).toBeDefined()
+  expect(w.runs.filter(argv => argv[argv.length - 1] === 'fetch')).toHaveLength(2)
+})
+
+test('a branch the cloud has no copy of reads as not pushed yet', async ($, on) => {
+  await boot($, on, { head: 'ref: refs/heads/feat/x\n', remote: 'https://cloud.example.com/zhang/memoir', fetchMtime: 1700000100_000 })
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · feat/x not pushed yet · fetched 5 min ago' })).toBeDefined()
+})
+
+test('the fetch on open runs in the background: the command, the chat and the poll never wait on the network', async ($, on) => {
+  drawHint(on)
+  let release = () => undefined as void
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { w, clock } = await boot($, on, {
+    remote: 'https://cloud.example.com/zhang/memoir\n',
+    tracking: '0\t0\n',
+    fetchMtime: 1700000100_000,
+    trackingAfterFetch: '0\t3\n',
+    fetchGate: gate,
+  })
+  // The command answers while the fetch is still out.
+  const ran = await runCommand($)
+  expect(ran.text).toBe('memoir pane opened.')
+  let ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · fetching…' })).toBeDefined()
+
+  // A turn starts and a capture lands meanwhile: the poll picks it up as usual.
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  w.log = line(4, 1700000450, 'Store preferences.tools.git in default') + '\n' + BASE_LOG
+  w.mtime = 2000
+  await clock.advance(3000)
+  const hint = await $.ui.mount(HINT)
+  expect((await hint.find({ type: 'Text' }))?.text).toBe('memoir: main · 18 memories · +1 this turn')
+
+  // The network answers: the cloud line catches up.
+  release()
+  await clock.settle()
+  await ui.unmount()
+  ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: 'cloud zhang/memoir · ↓ 3 commits to pull · fetched just now' })).toBeDefined()
 })

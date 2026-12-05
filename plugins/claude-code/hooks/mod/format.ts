@@ -2,7 +2,16 @@
 // and rendering the one-line hint and the plain-text fallback. Nothing here
 // touches `$`, so every rule is unit-testable without a store.
 
-import type { MemoirCapture, MemoirKeyChange, MemoirMemory, MemoirMemoryAction, MemoirStatus, MemoirTurnMetrics } from '../../types'
+import type {
+  MemoirCapture,
+  MemoirCloud,
+  MemoirFetchState,
+  MemoirKeyChange,
+  MemoirMemory,
+  MemoirMemoryAction,
+  MemoirStatus,
+  MemoirTurnMetrics,
+} from '../../types'
 
 export type LogEntry = Omit<MemoirCapture, 'content'>
 
@@ -126,8 +135,68 @@ export function hintTail(status: MemoirStatus, fresh: number): string | undefine
   const parts = [`memoir: ${status.branch}`]
   if (status.memories !== null) parts.push(plural(status.memories, 'memory', 'memories'))
   if (fresh > 0) parts.push(`+${fresh} this turn`)
+  const mark = cloudMark(status.cloud ?? null)
+  if (mark) parts.push(mark)
   if (status.captureError) parts.push('capture failing')
   return parts.join(' · ')
+}
+
+/** `<owner>/<store>` from a cloud remote URL (`https://<gateway>/<owner>/<store>`), as the CLI parses it; null otherwise. */
+export function parseRemoteAddress(url: string): string | null {
+  const trimmed = url.trim().replace(/\/+$/, '')
+  const match = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i.exec(trimmed)
+  if (!match || trimmed.includes('/sync/')) return null
+  const segments = match[1]!.split('/').filter(Boolean)
+  if (segments.length < 2) return null
+  return `${segments[segments.length - 2]}/${segments[segments.length - 1]}`
+}
+
+/** `git rev-list --left-right --count A...B`: commits only on A, and only on B. */
+export function parseLeftRight(out: string): { left: number; right: number } | null {
+  const parts = out.trim().split(/\s+/)
+  if (parts.length !== 2) return null
+  const [left, right] = parts.map(Number)
+  return Number.isInteger(left) && Number.isInteger(right) ? { left: left!, right: right! } : null
+}
+
+/** How the branch stands against its cloud copy, in one word or two: for the hint line. */
+export function cloudMark(cloud: MemoirCloud | null): string | null {
+  if (!cloud || !cloud.tracked) return null
+  if (cloud.ahead > 0 && cloud.behind > 0) return `⇅ ${cloud.ahead}/${cloud.behind}`
+  if (cloud.ahead > 0) return `↑${cloud.ahead}`
+  if (cloud.behind > 0) return `↓${cloud.behind}`
+  return null
+}
+
+export type CloudTone = 'ok' | 'pending' | 'warning' | 'error' | 'none'
+
+/**
+ * The header's cloud line: where this branch stands against its cloud copy
+ * (as of the last fetch), what the pane is doing about it, and how stale it is.
+ */
+export function cloudLine(
+  cloud: MemoirCloud | null,
+  branch: string | null,
+  fetch: MemoirFetchState,
+  nowMs: number,
+): { text: string; tone: CloudTone } {
+  if (!cloud) return { text: 'cloud: not linked · /memoir:push creates a cloud store', tone: 'none' }
+  const at = cloud.fetchedAt === null ? 'never fetched' : `fetched ${relativeTime(nowMs, cloud.fetchedAt)}`
+  const where = `cloud ${cloud.address}`
+  if (fetch.running) return { text: `${where} · fetching…`, tone: 'pending' }
+  if (fetch.error) return { text: `${where} · fetch failed: ${fetch.error}`, tone: 'error' }
+  const name = branch ?? 'this branch'
+  const commits = (n: number) => plural(n, 'commit', 'commits')
+  if (!cloud.tracked) {
+    // Before any fetch the pane can't tell "not pushed" from "not fetched yet".
+    const text = cloud.fetchedAt === null ? `${name} not fetched yet` : `${name} not pushed yet`
+    return { text: `${where} · ${text} · ${at}`, tone: 'pending' }
+  }
+  if (cloud.ahead > 0 && cloud.behind > 0)
+    return { text: `${where} · diverged: ${commits(cloud.ahead)} to push, ${commits(cloud.behind)} to pull · ${at}`, tone: 'warning' }
+  if (cloud.ahead > 0) return { text: `${where} · ↑ ${commits(cloud.ahead)} to push · ${at}`, tone: 'pending' }
+  if (cloud.behind > 0) return { text: `${where} · ↓ ${commits(cloud.behind)} to pull · ${at}`, tone: 'pending' }
+  return { text: `${where} · in sync · ${at}`, tone: 'ok' }
 }
 
 /** The store path for the header: home shown as `~`, cut from the left to fit `max` columns. */
@@ -229,6 +298,7 @@ export function textSummary(
   // The list below leaves metrics writes out, so the count does too.
   const lines = [`memoir: ${statusLine(status, false)}`]
   if (status.captureError) lines.push(captureWarning(status.captureError))
+  if (status.cloud) lines.push(cloudLine(status.cloud, status.branch, { running: false, error: null }, nowMs).text)
   const shown = visibleCaptures(captures, false).slice(0, limit)
   if (shown.length === 0) {
     lines.push('No captures yet.')

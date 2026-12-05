@@ -38,7 +38,31 @@ export type MemoirStatus = {
   commitsWithoutMetrics: number | null
   /** While the Stop hook's `claude -p` call fails (an invalid ANTHROPIC_API_KEY, say): its reason and first output line. */
   captureError?: string | null
+  /** The store's cloud remote `origin` and how the checked-out branch stands against it; null when none is linked. */
+  cloud?: MemoirCloud | null
 }
+
+/**
+ * The checked-out branch against its cloud copy, from local refs only: as of
+ * the last `memoir fetch`, never a network call. Push and pull are fast-forward
+ * git moves, so commit counts are exact here (unlike between local branches,
+ * where a memoir merge commit has one parent).
+ */
+export type MemoirCloud = {
+  /** `<owner>/<store>`, from `git remote get-url origin`. */
+  address: string
+  /** False when the last fetch saw no cloud copy of this branch (never pushed). */
+  tracked: boolean
+  /** Commits on the local branch the cloud copy lacks: to push. */
+  ahead: number
+  /** Commits on the cloud copy the local branch lacks: to pull. */
+  behind: number
+  /** When the store last fetched (`.git/FETCH_HEAD`), in epoch seconds; null when never. */
+  fetchedAt: number | null
+}
+
+/** A `memoir fetch` the pane started: running, and the last one's failure if it failed. */
+export type MemoirFetchState = { running: boolean; error: string | null }
 
 /** One `metrics.turn.<branch>` accumulator the Stop hook maintains. */
 export type MemoirTurnMetrics = {
@@ -136,6 +160,8 @@ declare module 'claude-code' {
       selected: string | null
       /** Memories tab: the branch the open key belongs to in the all-branches view; null for the current branch. */
       selectedBranch: string | null
+      /** Memories tab, off main: only the keys that differ from main are listed, not the ones inherited unchanged. */
+      diffOnly: boolean
       /** Memories tab: every branch's differences from main are listed under the current one. */
       allBranches: boolean
       /** The ten most recently changed branches other than main, latest first, each with its differences from main. */
@@ -150,6 +176,8 @@ declare module 'claude-code' {
       commit: string | null
       /** Recent tab: the open commit's changes once read; null while loading. */
       commitDetail: MemoirCommitDetail | null
+      /** The `memoir fetch` the pane runs when it opens (with a remote linked) or on `f`. */
+      fetch: MemoirFetchState
     }
   }
 }

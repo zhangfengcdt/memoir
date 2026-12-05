@@ -7,6 +7,7 @@ import type {
   MemoirBranchDiff,
   MemoirCapture,
   MemoirCommitDetail,
+  MemoirFetchState,
   MemoirMemories,
   MemoirMemory,
   MemoirMemoryAction,
@@ -42,6 +43,8 @@ export type PaneView = {
   /** The branch that key belongs to in the all-branches view; null for the current branch. */
   selectedBranch: string | null
   allBranches: boolean
+  /** Off main, list only the keys that differ from main. */
+  diffOnly: boolean
   branches: readonly MemoirBranchDiff[]
   /** The detail action pressed once, awaiting `y`; null when none. */
   armed: MemoirMemoryAction | null
@@ -49,6 +52,8 @@ export type PaneView = {
   pull: MemoirMergeState
   commit: string | null
   commitDetail: MemoirCommitDetail | null
+  /** The pane's `memoir fetch`: running, or how the last one failed. */
+  fetch: MemoirFetchState
   expanded: readonly string[]
   actions: {
     pickTab: (tab: MemoirTab) => unknown
@@ -57,6 +62,7 @@ export type PaneView = {
     setFilter: (text: string) => unknown
     select: (key: string | null, branch?: string | null) => unknown
     toggleAllBranches: () => unknown
+    toggleDiffOnly: () => unknown
     arm: (kind: MemoirMemoryAction) => unknown
     disarm: () => unknown
     apply: (m: MemoirMemory, kind: MemoirMemoryAction) => unknown
@@ -69,6 +75,7 @@ export type PaneView = {
     runPull: (strategy: MemoirMergeStrategy) => unknown
     toggleGroup: (name: string) => unknown
     refresh: () => unknown
+    fetch: () => unknown
   }
 }
 
@@ -92,6 +99,14 @@ const MARK_COLOR: Record<MemoirMemory['status'], string | undefined> = {
   same: undefined,
 }
 
+const CLOUD_COLOR: Record<fmt.CloudTone, string | undefined> = {
+  ok: 'success',
+  pending: undefined,
+  warning: 'warning',
+  error: 'red',
+  none: undefined,
+}
+
 const AGE_WIDTH = 11
 const INDENT = ' '.repeat(AGE_WIDTH + 3)
 
@@ -102,6 +117,23 @@ export function renderPane(view: PaneView): RenderElement {
   const { status, actions } = view
   const width = Math.max(20, view.width)
   const open = new Set(view.expanded)
+
+  // Where this branch stands against its cloud copy, as of the last fetch; `f` fetches again.
+  const cloud = fmt.cloudLine(status.cloud ?? null, status.branch, view.fetch, view.now)
+  const cloudRow = (
+    <Box gap={2}>
+      <Text color={CLOUD_COLOR[cloud.tone]} dimColor={CLOUD_COLOR[cloud.tone] === undefined}>
+        {cloud.text}
+      </Text>
+      {status.cloud && !view.fetch.running ? (
+        <Button key="fetch" plain hotkey="f" dimColor onPress={() => void actions.fetch()}>
+          fetch
+        </Button>
+      ) : (
+        []
+      )}
+    </Box>
+  )
 
   // The mark on the left; title, tabs and status stacked beside it.
   const header = (
@@ -163,6 +195,7 @@ export function renderPane(view: PaneView): RenderElement {
         )}
       </Box>
       {status.captureError ? <Text color="red">{fmt.captureWarning(status.captureError)}</Text> : []}
+      {status.store ? cloudRow : []}
       </Box>
     </Box>
   )
@@ -441,8 +474,10 @@ export function renderPane(view: PaneView): RenderElement {
       )
     } else {
       // Every key on this branch, inherited ones included; off main the keys that
-      // differ come first, marked, so a new branch never looks empty.
-      const shown = fmt.filterMemories(base === null ? visible : [...differing, ...visible.filter(m => m.status === 'same')], view.filter)
+      // differ come first, marked, so a new branch never looks empty. With
+      // `differences only` the keys inherited unchanged from main are left out.
+      const listed = base === null ? visible : view.diffOnly ? differing : [...differing, ...visible.filter(m => m.status === 'same')]
+      const shown = fmt.filterMemories(listed, view.filter)
       // Every other branch's differences from main, latest first; the current branch is the list above.
       const others = view.allBranches ? view.branches.filter(b => b.branch !== status.branch) : []
       const keyWidth = Math.min(
@@ -501,7 +536,11 @@ export function renderPane(view: PaneView): RenderElement {
           )}
           {shown.length === 0 ? (
             <Text dimColor>
-              {visible.length === 0 ? 'No memories yet.' : `No key contains "${view.filter.trim()}".`}
+              {visible.length === 0
+                ? 'No memories yet.'
+                : listed.length === 0
+                  ? `Nothing differs from ${base}.`
+                  : `No key contains "${view.filter.trim()}".`}
             </Text>
           ) : (
             shown.map(m => row(m, null))
@@ -525,31 +564,37 @@ export function renderPane(view: PaneView): RenderElement {
           {view.allBranches && others.length === 0 ? <Text dimColor>No other branch.</Text> : []}
         </Box>
       )
+      // One button per line: the view toggles, then the writes, then refresh.
       footer = (
-        <Box justifyContent="space-between">
-          <Box gap={3}>
-            {/* No letter hotkeys on these three: a click, or Tab and Enter, so a stray key never toggles them. */}
-            <Button key="taxonomy" plain dimColor onPress={() => void actions.toggleTaxonomy()}>
-              {`taxonomy (${view.showTaxonomy ? 'on' : 'off'})`}
+        <Box flexDirection="column">
+          {/* No letter hotkeys on the toggles: a click, or Tab and Enter, so a stray key never flips them. */}
+          <Button key="taxonomy" plain dimColor onPress={() => void actions.toggleTaxonomy()}>
+            {`taxonomy (${view.showTaxonomy ? 'on' : 'off'})`}
+          </Button>
+          <Button key="all" plain dimColor onPress={() => void actions.toggleAllBranches()}>
+            {`all branches (${view.allBranches ? 'on' : 'off'})`}
+          </Button>
+          {base !== null ? (
+            <Button key="diff-only" plain dimColor onPress={() => void actions.toggleDiffOnly()}>
+              {`differences only (${view.diffOnly ? 'on' : 'off'})`}
             </Button>
-            <Button key="all" plain dimColor onPress={() => void actions.toggleAllBranches()}>
-              {`all branches (${view.allBranches ? 'on' : 'off'})`}
+          ) : (
+            []
+          )}
+          {base !== null && differing.length > 0 ? (
+            <Button key="merge" plain dimColor onPress={() => void actions.openMerge()}>
+              {`merge to ${base} memory`}
             </Button>
-            {base !== null && differing.length > 0 ? (
-              <Button key="merge" plain dimColor onPress={() => void actions.openMerge()}>
-                {`merge to ${base} memory`}
-              </Button>
-            ) : (
-              []
-            )}
-            {base !== null && differing.some(m => m.status !== 'added') ? (
-              <Button key="pull" plain dimColor onPress={() => void actions.openPull()}>
-                {`pull from ${base} memory`}
-              </Button>
-            ) : (
-              []
-            )}
-          </Box>
+          ) : (
+            []
+          )}
+          {base !== null && differing.some(m => m.status !== 'added') ? (
+            <Button key="pull" plain dimColor onPress={() => void actions.openPull()}>
+              {`pull from ${base} memory`}
+            </Button>
+          ) : (
+            []
+          )}
           {refreshButton}
         </Box>
       )

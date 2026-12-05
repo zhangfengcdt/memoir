@@ -7,8 +7,8 @@
 
 import type { FsStat, ProcessRunInit, ProcessRunResult } from 'claude-code'
 
-import type { MemoirKeyChange, MemoirMergeStrategy } from '../../types'
-import { parseHead, parseLog, parseStoredKeys, type ParsedLog } from './format'
+import type { MemoirCloud, MemoirKeyChange, MemoirMergeStrategy } from '../../types'
+import { parseHead, parseLeftRight, parseLog, parseRemoteAddress, parseStoredKeys, type ParsedLog } from './format'
 
 export type Host = {
   /** The plugin's folder (`$.plugin.root`). */
@@ -23,6 +23,8 @@ const TIMEOUT_MS = 10_000
 // A merge or a write on a large store can take a while; a kill mid-merge
 // would leave the store on main.
 const WRITE_TIMEOUT_MS = 180_000
+// A fetch downloads every chunk the store lacks: long enough for a large store, short of hanging the pane.
+const FETCH_TIMEOUT_MS = 120_000
 // How many commits the Recent tab reads: on main the latest ten, on a branch up to twenty of its own.
 const MAIN_LOG_WINDOW = 10
 const BRANCH_LOG_WINDOW = 20
@@ -91,7 +93,11 @@ export async function fingerprint(host: Host, store: string): Promise<string> {
   const packedMtime = refMtime && (mainMtime || head.branch === 'main') ? 0 : await mtime(host, `${store}/.git/packed-refs`)
   // The Stop hook sets or clears the capture-failure marker without a commit when nothing was captured.
   const captureMtime = await mtime(host, `${store}/.git/plugin-capture-error`)
-  return `${head.branch ?? ''}:${headMtime}:${refMtime}:${mainMtime}:${packedMtime}:${captureMtime}`
+  // The cloud line: a remote linked or removed (`.git/config`), a fetch (`FETCH_HEAD`), the branch's cloud copy moving.
+  const configMtime = await mtime(host, `${store}/.git/config`)
+  const fetchMtime = await mtime(host, `${store}/.git/FETCH_HEAD`)
+  const remoteMtime = head.branch ? await mtime(host, `${store}/.git/refs/remotes/origin/${head.branch}`) : 0
+  return [head.branch ?? '', headMtime, refMtime, mainMtime, packedMtime, captureMtime, configMtime, fetchMtime, remoteMtime].join(':')
 }
 
 /** Which commits the Recent tab lists: on a branch, those not on `base` (after `since`, when main took a merge of the branch). */
@@ -427,6 +433,41 @@ export async function pullFrom(
 ): Promise<string> {
   const result = await runMerge(host, store, source, null, strategy, values)
   return result.failed ?? result.text
+}
+
+/**
+ * How `branch` stands against its copy on the cloud remote `origin`, from
+ * local refs alone (as of the last fetch): no network. Null when no cloud
+ * remote is linked.
+ */
+export async function readCloud(host: Host, store: string, branch: string | null): Promise<MemoirCloud | null> {
+  const url = await run(host, ['git', '-C', store, 'remote', 'get-url', 'origin'])
+  const address = url ? parseRemoteAddress(url) : null
+  if (!address) return null
+  const fetchedMs = await mtime(host, `${store}/.git/FETCH_HEAD`)
+  const fetchedAt = fetchedMs ? Math.floor(fetchedMs / 1000) : null
+  // Fails when the last fetch saw no cloud copy of the branch: not pushed yet.
+  const counts = branch
+    ? await run(host, ['git', '-C', store, 'rev-list', '--left-right', '--count', `refs/heads/${branch}...refs/remotes/origin/${branch}`])
+    : null
+  const parsed = counts ? parseLeftRight(counts) : null
+  return parsed
+    ? { address, tracked: true, ahead: parsed.left, behind: parsed.right, fetchedAt }
+    : { address, tracked: false, ahead: 0, behind: 0, fetchedAt }
+}
+
+/** `memoir fetch` from `origin`: cloud refs and missing chunks, no local branch moves. The error text on failure, else null. */
+export async function fetchCloud(host: Host, store: string): Promise<string | null> {
+  const result = await exec(host, [...cli(host, store), 'fetch'], store, FETCH_TIMEOUT_MS)
+  if (result && result.exitCode === 0) return null
+  // `--json` errors come back as `{"error": …}` on stdout.
+  try {
+    const parsed = JSON.parse(result?.stdout ?? '') as { error?: unknown }
+    if (typeof parsed.error === 'string' && parsed.error) return parsed.error
+  } catch {
+    // not JSON: the last output line says
+  }
+  return failure(result, 'fetch')
 }
 
 export type BranchHead = { branch: string; at: number; tip: string }
