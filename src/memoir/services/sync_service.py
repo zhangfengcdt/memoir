@@ -56,6 +56,8 @@ from memoir.services.models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import httpx
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,17 @@ CHUNK_HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
 DEFAULT_BRANCH = "main"  # what prollytree creates on a store's first open
 NEGOTIATE_BATCH = 1000
 LIST_PAGE = 1000
-CHUNK_CONCURRENCY = 8  # parallel chunk downloads (fetch / pull)
+CHUNK_CONCURRENCY = (
+    8  # parallel chunk downloads (fetch / pull) on a server without batch fetch
+)
+# Downloads go through POST .../chunks/fetch when the server advertises it
+# (``Memoir-Chunk-Fetch: 1`` on the chunk routes): up to 1000 hashes per
+# request, answered as one framed stream of the chunks as stored (zlib or raw).
+FETCH_ADVERT_HEADER = "Memoir-Chunk-Fetch"
+FETCH_BATCH = 1000
+FETCH_WORKERS = 4
+FETCH_TIMEOUT = 300.0
+FETCH_MAGIC = b"MEMOIR-CHUNKS 1\n"
 # Push uploads go through POST .../chunks/batch (multipart, many chunks per
 # request). Server limits: 500 parts, 32 MiB per request; stay under both.
 BATCH_MAX_PARTS = 500
@@ -384,6 +396,9 @@ class CloudClient:
         # cleared for the rest of the run if a server answers 415 anyway.
         self.gzip_ok = False
         self._gzip_refused = False
+        # Set once any response advertises ``Memoir-Chunk-Fetch: 1``: the
+        # server answers the batch download route.
+        self.fetch_ok = False
         # Bytes of batch bodies actually put on the wire (compressed or not).
         self.bytes_sent = 0
         self._lock = threading.Lock()
@@ -443,6 +458,8 @@ class CloudClient:
         advert = resp.headers.get(GZIP_ADVERT_HEADER, "")
         if "gzip" in [t.strip().lower() for t in advert.split(",")]:
             self.gzip_ok = True
+        if resp.headers.get(FETCH_ADVERT_HEADER, "").strip() == "1":
+            self.fetch_ok = True
 
     def probe_gzip(self, address: str) -> bool:
         """Learn whether the server inflates gzip batch bodies, via the cheapest
@@ -621,6 +638,21 @@ class CloudClient:
             ).content
         )
 
+    def fetch_chunks(
+        self, address: str, hashes: list[str]
+    ) -> tuple[dict[str, bytes], list[str], list[str]]:
+        """``POST .../chunks/fetch``: many chunks in one response. Returns the
+        chunks received (inflated), the hashes the server does not hold, and
+        the hashes it held back to keep the response small (ask again)."""
+        resp = self._request(
+            "POST",
+            f"/{address}/chunks/fetch",
+            ok=(200,),
+            json={"hashes": hashes},
+            timeout=FETCH_TIMEOUT,
+        )
+        return parse_chunk_stream(resp.content, set(hashes))
+
     def list_chunks(self, address: str) -> list[str]:
         hashes: list[str] = []
         after: str | None = None
@@ -635,6 +667,60 @@ class CloudClient:
             after = page.get("next")
             if not after:
                 return hashes
+
+
+def parse_chunk_stream(
+    body: bytes, asked: set[str]
+) -> tuple[dict[str, bytes], list[str], list[str]]:
+    """Read a ``chunks/fetch`` response::
+
+        MEMOIR-CHUNKS 1\\n
+        <hash> <zlib|raw> <length>\\n<length bytes>      once per chunk
+        END {"missing": [...], "more": [...]}\\n
+
+    Chunks nobody asked for are dropped. A malformed body is a ``CloudError``
+    (the caller's fetch fails; nothing half-read is written).
+    """
+    import zlib
+
+    def bad(why: str) -> CloudError:
+        return CloudError(f"malformed chunk fetch response: {why}")
+
+    if not body.startswith(FETCH_MAGIC):
+        raise bad("unknown format")
+    pos = len(FETCH_MAGIC)
+    chunks: dict[str, bytes] = {}
+    while True:
+        nl = body.find(b"\n", pos)
+        if nl < 0:
+            raise bad("truncated")
+        line = body[pos:nl].decode("ascii", "replace")
+        pos = nl + 1
+        if line.startswith("END "):
+            try:
+                trailer = json.loads(line[4:])
+            except ValueError as e:
+                raise bad("unreadable trailer") from e
+            missing = [h for h in trailer.get("missing", []) if h in asked]
+            more = [h for h in trailer.get("more", []) if h in asked]
+            return chunks, missing, more
+        fields = line.split(" ")
+        if len(fields) != 3 or not fields[2].isdigit():
+            raise bad(f"bad record header {line[:80]!r}")
+        chunk_hash, encoding, length = fields[0], fields[1], int(fields[2])
+        data = body[pos : pos + length]
+        if len(data) != length:
+            raise bad("truncated chunk")
+        pos += length
+        if encoding == "zlib":
+            try:
+                data = zlib.decompress(data)
+            except zlib.error as e:
+                raise bad(f"chunk {chunk_hash[:12]} does not inflate") from e
+        elif encoding != "raw":
+            raise bad(f"unknown encoding {encoding!r}")
+        if chunk_hash in asked:
+            chunks[chunk_hash] = data
 
 
 def _detail(resp) -> str:
@@ -676,6 +762,10 @@ class SyncService(BaseService):
             raise ServiceError(error)
         # Which git remote this instance syncs with; ``origin`` by default.
         self.remote = remote
+        # Called as ``progress(done, total)`` while fetch / pull download
+        # chunks: once with 0 before the first, then as they land. The CLI
+        # sets it for a terminal; None reports nothing.
+        self.progress: Callable[[int, int], None] | None = None
         # Bound per target gateway in ``_client``; git calls that need auth
         # always run after a ``_client`` for the same gateway.
         self._key = ""
@@ -1052,17 +1142,87 @@ class SyncService(BaseService):
         wanted = sorted(remote - self.local_chunks())
         nodes = self._nodes_dir()
         nodes.mkdir(parents=True, exist_ok=True)
+        if not wanted:
+            return 0
 
-        def download(chunk_hash: str) -> None:
-            data = client.get_chunk(address, chunk_hash)
-            tmp = nodes / f"{chunk_hash}.partial.{os.getpid()}"
+        lock = threading.Lock()
+        done = 0
+
+        def landed(n: int) -> None:
+            nonlocal done
+            with lock:
+                done += n
+                current = done
+            if self.progress:
+                self.progress(current, len(wanted))
+
+        def write(chunk_hash: str, data: bytes) -> None:
+            # A temp file and a rename: an interrupted fetch never leaves a
+            # half-written chunk, and the next fetch resumes where it stopped.
+            tmp = nodes / f"{chunk_hash}.partial.{os.getpid()}.{threading.get_ident()}"
             tmp.write_bytes(data)
             os.replace(tmp, nodes / chunk_hash)
 
-        if wanted:
-            with ThreadPoolExecutor(max_workers=CHUNK_CONCURRENCY) as pool:
-                list(pool.map(download, wanted))
+        landed(0)
+        if client.fetch_ok:
+            try:
+                self._download_batched(client, address, wanted, write, landed)
+                return len(wanted)
+            except CloudError as e:
+                # A server that advertised the route but does not answer it
+                # (an older deploy behind a newer gateway): one chunk at a time.
+                if e.status not in (404, 405):
+                    raise
+                logger.debug("chunk fetch route unavailable (%s); per-chunk", e)
+            wanted = sorted(set(wanted) - self.local_chunks())
+
+        def download(chunk_hash: str) -> None:
+            write(chunk_hash, client.get_chunk(address, chunk_hash))
+            landed(1)
+
+        with ThreadPoolExecutor(max_workers=CHUNK_CONCURRENCY) as pool:
+            list(pool.map(download, wanted))
         return len(wanted)
+
+    def _download_batched(
+        self,
+        client: CloudClient,
+        address: str,
+        wanted: list[str],
+        write: Callable[[str, bytes], None],
+        landed: Callable[[int], None],
+    ) -> None:
+        """Download ``wanted`` through ``chunks/fetch``, ``FETCH_BATCH`` hashes
+        per request and ``FETCH_WORKERS`` requests in flight. Hashes the server
+        held back are asked for again; any it no longer holds fail the fetch,
+        as a 404 on the per-chunk route would."""
+        missing: list[str] = []
+        lock = threading.Lock()
+
+        def run(batch: list[str]) -> None:
+            pending = batch
+            while pending:
+                got, gone, more = client.fetch_chunks(address, pending)
+                for chunk_hash, data in got.items():
+                    write(chunk_hash, data)
+                landed(len(got))
+                if gone:
+                    with lock:
+                        missing.extend(gone)
+                if more and not got:
+                    raise CloudError("chunk fetch made no progress; retry later")
+                pending = more
+
+        batches = [
+            wanted[i : i + FETCH_BATCH] for i in range(0, len(wanted), FETCH_BATCH)
+        ]
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+            list(pool.map(run, batches))
+        if missing:
+            raise CloudError(
+                f"{len(missing)} chunk(s) the cloud listed could not be downloaded "
+                f"(first: {missing[0][:12]}…); retry later"
+            )
 
     def root_hash(self) -> str | None:
         """Hex root hash from the tracked ``data/prolly_config_tree_config``."""
