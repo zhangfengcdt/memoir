@@ -1014,6 +1014,192 @@ class TestRoundTrip:
 
 
 # --------------------------------------------------------------------------
+# batch download (POST .../chunks/fetch)
+# --------------------------------------------------------------------------
+
+
+def _fresh_desktop(runner, env, tmp_root):
+    dest = tmp_root / "desktop"
+    _invoke(runner, ["new", str(dest)])
+    _invoke(runner, ["-s", str(dest), "remote", "add", ADDRESS], env=env)
+    return dest
+
+
+def _per_chunk_gets(cloud) -> list[str]:
+    return [
+        p
+        for p in cloud.state.paths("GET")
+        if p.startswith(f"/{ADDRESS}/chunks/") and "?" not in p
+    ]
+
+
+class TestBatchFetch:
+    @pytest.fixture
+    def pushed(self, runner, linked_store, env):
+        for i in range(5):
+            _remember(runner, linked_store, f"workflow.k{i}", f"value {i}")
+        _invoke(runner, ["-s", str(linked_store), "push"], env=env)
+        return linked_store
+
+    def _check_complete(self, cloud, dest):
+        server = cloud.state.chunks_for(HANDLE, "demo")
+        nodes = dest / ".git/prolly/nodes/files"
+        for h, data in server.items():
+            assert (
+                nodes / h
+            ).read_bytes() == data  # zlib and raw records both land intact
+        assert not list(nodes.glob("*.partial.*"))
+
+    def test_fetch_uses_the_batch_route_when_advertised(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        dest = _fresh_desktop(runner, env, tmp_root)
+        res = _invoke(runner, ["-s", str(dest), "--json", "pull"], env=env)
+        server = cloud.state.chunks_for(HANDLE, "demo")
+        assert json.loads(res.output)["chunks_downloaded"] == len(server)
+        assert cloud.state.fetch_calls == 1  # every chunk in one request
+        assert _per_chunk_gets(cloud) == []
+        self._check_complete(cloud, dest)
+        res = _invoke(runner, ["-s", str(dest), "get", "workflow.k3"])
+        assert "value 3" in res.output
+
+    def test_an_older_server_gets_one_request_per_chunk(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        cloud.state.advertise_fetch = False
+        dest = _fresh_desktop(runner, env, tmp_root)
+        _invoke(runner, ["-s", str(dest), "--json", "pull"], env=env)
+        assert cloud.state.fetch_calls == 0
+        assert len(_per_chunk_gets(cloud)) == len(
+            cloud.state.chunks_for(HANDLE, "demo")
+        )
+        self._check_complete(cloud, dest)
+
+    def test_an_advertised_route_that_404s_falls_back_per_chunk(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        cloud.state.fetch_route = False
+        dest = _fresh_desktop(runner, env, tmp_root)
+        _invoke(runner, ["-s", str(dest), "--json", "pull"], env=env)
+        assert len(_per_chunk_gets(cloud)) == len(
+            cloud.state.chunks_for(HANDLE, "demo")
+        )
+        self._check_complete(cloud, dest)
+
+    def test_chunks_held_back_are_asked_for_again(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        cloud.state.fetch_max_chunks = 2
+        dest = _fresh_desktop(runner, env, tmp_root)
+        _invoke(runner, ["-s", str(dest), "--json", "pull"], env=env)
+        total = len(cloud.state.chunks_for(HANDLE, "demo"))
+        assert cloud.state.fetch_calls == -(-total // 2)
+        assert _per_chunk_gets(cloud) == []
+        self._check_complete(cloud, dest)
+
+    def test_a_listed_chunk_the_server_cannot_read_fails_the_fetch(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        lost = sorted(cloud.state.chunks_for(HANDLE, "demo"))[0]
+        cloud.state.fetch_lost = {lost}
+        dest = _fresh_desktop(runner, env, tmp_root)
+        res = runner.invoke(cli, ["-s", str(dest), "fetch"], env=env)
+        assert res.exit_code == 1
+        assert "could not be downloaded" in res.output
+        assert lost[:12] in res.output
+        # what did arrive is kept: the next fetch only asks for the rest
+        cloud.state.fetch_lost = set()
+        _invoke(runner, ["-s", str(dest), "fetch"], env=env)
+        self._check_complete(cloud, dest)
+
+    def test_a_chunk_the_response_leaves_out_fails_the_fetch(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        dropped = sorted(cloud.state.chunks_for(HANDLE, "demo"))[0]
+        cloud.state.fetch_dropped = {dropped}
+        dest = _fresh_desktop(runner, env, tmp_root)
+        res = runner.invoke(cli, ["-s", str(dest), "fetch"], env=env)
+        assert res.exit_code == 1
+        assert "not accounted for" in res.output
+        assert dropped[:12] in res.output
+        assert not (dest / ".git/prolly/nodes/files" / dropped).exists()
+        # a later fetch against a well-behaved server completes the store
+        cloud.state.fetch_dropped = set()
+        _invoke(runner, ["-s", str(dest), "fetch"], env=env)
+        self._check_complete(cloud, dest)
+
+    def test_progress_reports_every_chunk(
+        self, runner, pushed, cloud, env, tmp_root, monkeypatch
+    ):
+        from memoir.services.sync_service import SyncService
+
+        dest = _fresh_desktop(runner, env, tmp_root)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        service = SyncService(str(dest))
+        seen: list[tuple[int, int]] = []
+        service.progress = lambda done, total: seen.append((done, total))
+        result = service.fetch()
+        total = result.chunks_downloaded
+        assert total > 0
+        assert seen[0] == (0, total)
+        assert seen[-1] == (total, total)
+
+    def test_the_json_output_carries_no_progress_line(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        dest = _fresh_desktop(runner, env, tmp_root)
+        res = _invoke(runner, ["-s", str(dest), "--json", "fetch"], env=env)
+        assert "downloading chunks" not in res.output
+        json.loads(res.output)
+
+
+class TestParseChunkStream:
+    def test_reads_zlib_and_raw_records_and_the_trailer(self):
+        import zlib
+
+        from memoir.services.sync_service import parse_chunk_stream
+
+        a, b, c = "a" * 64, "b" * 64, "c" * 64
+        body = (
+            b"MEMOIR-CHUNKS 1\n"
+            + f"{a} zlib ".encode()
+            + str(len(zlib.compress(b"alpha"))).encode()
+            + b"\n"
+            + zlib.compress(b"alpha")
+            + f"{b} raw 4\n".encode()
+            + b"beta"
+            + f"{'d' * 64} raw 1\n".encode()  # not asked for: dropped
+            + b"x"
+            + b'END {"missing": ["'
+            + c.encode()
+            + b'"], "more": []}\n'
+        )
+        assert parse_chunk_stream(body, {a, b, c}) == (
+            {a: b"alpha", b: b"beta"},
+            [c],
+            [],
+        )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            b"HTTP/1.1 nope",
+            b"MEMOIR-CHUNKS 1\n",
+            b"MEMOIR-CHUNKS 1\n" + b"a" * 64 + b" raw 10\nshort",
+            b"MEMOIR-CHUNKS 1\n" + b"a" * 64 + b" zlib 3\nabcEND {}\n",
+            b"MEMOIR-CHUNKS 1\n" + b"a" * 64 + b" lz4 1\nxEND {}\n",
+            b"MEMOIR-CHUNKS 1\nEND not-json\n",
+        ],
+    )
+    def test_malformed_bodies_are_cloud_errors(self, body):
+        from memoir.services.sync_service import CloudError, parse_chunk_stream
+
+        with pytest.raises(CloudError, match="malformed chunk fetch response"):
+            parse_chunk_stream(body, {"a" * 64})
+
+
+# --------------------------------------------------------------------------
 # key hygiene
 # --------------------------------------------------------------------------
 
