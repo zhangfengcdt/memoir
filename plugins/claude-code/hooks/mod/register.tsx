@@ -17,6 +17,7 @@ import type {
   MemoirBranchDiff,
   MemoirCapture,
   MemoirCommitDetail,
+  MemoirFetchState,
   MemoirMemories,
   MemoirMemory,
   MemoirMemoryAction,
@@ -58,6 +59,7 @@ const memoryList = atom({ plugin: 'memoir', key: 'memories' } as const, { items:
 const filter = atom({ plugin: 'memoir', key: 'filter' } as const, '')
 const selected = atom({ plugin: 'memoir', key: 'selected' } as const, null as string | null)
 const selectedBranch = atom({ plugin: 'memoir', key: 'selectedBranch' } as const, null as string | null)
+const diffOnly = atom({ plugin: 'memoir', key: 'diffOnly' } as const, false)
 const allBranches = atom({ plugin: 'memoir', key: 'allBranches' } as const, false)
 const branchList = atom({ plugin: 'memoir', key: 'branches' } as const, [] as MemoirBranchDiff[])
 const armed = atom({ plugin: 'memoir', key: 'armed' } as const, null as MemoirMemoryAction | null)
@@ -65,6 +67,7 @@ const merge = atom({ plugin: 'memoir', key: 'merge' } as const, 'idle' as Memoir
 const pull = atom({ plugin: 'memoir', key: 'pull' } as const, 'idle' as MemoirMergeState)
 const commit = atom({ plugin: 'memoir', key: 'commit' } as const, null as string | null)
 const commitDetail = atom({ plugin: 'memoir', key: 'commitDetail' } as const, null as MemoirCommitDetail | null)
+const cloudFetch = atom({ plugin: 'memoir', key: 'fetch' } as const, { running: false, error: null } as MemoirFetchState)
 
 export const register: Register = on => {
   // Rebuilt by `session.start` (which a hot reload re-runs); the drawn state
@@ -78,6 +81,8 @@ export const register: Register = on => {
   let pullNow: (strategy: MemoirMergeStrategy) => Promise<string> = async () => 'memoir store not ready'
   // What one commit changed, for the Recent tab's detail.
   let loadCommit: (sha: string) => Promise<MemoirCommitDetail> = async sha => ({ sha, changes: null })
+  // `memoir fetch` from the cloud remote, when one is linked: the only network call the pane makes by itself.
+  let fetchNow: () => Promise<void> = async () => undefined
   let hintSuppressed = false
   let home: string | null = null
 
@@ -157,6 +162,7 @@ export const register: Register = on => {
 
       const memories = await store.readMemoryCount(host, path)
       const captureError = await store.readCaptureError(host, path)
+      const cloud = await store.readCloud(host, path, head.branch)
       const commits = await store.countCommits(host, path, { base, since })
       const commitsWithoutMetrics = await store.countCommits(host, path, { base, since }, false)
       const tree = await store.readTaxonomy(host, path)
@@ -202,6 +208,7 @@ export const register: Register = on => {
         commits,
         commitsWithoutMetrics,
         captureError,
+        cloud,
       }))
       await update($, order, () => log.order)
       await update($, captures, () => log.entries.map(c => ({ ...c, content: contents.get(c.sha) ?? null })))
@@ -257,6 +264,27 @@ export const register: Register = on => {
           : await store.forgetKey(host, storePath, m.key)
       await refresh(true)
       return error ?? (kind === 'restore' ? `${m.key}: restored` : `${m.key}: forgotten`)
+    }
+
+    let fetching: Promise<void> | null = null
+    fetchNow = () => {
+      if (fetching) return fetching
+      fetching = (async () => {
+        if (!storePath) return
+        const path = storePath
+        await update($, cloudFetch, () => ({ running: true, error: null }))
+        let error: string | null = null
+        try {
+          error = await store.fetchCloud(host, path)
+        } catch {
+          error = 'could not run the memoir CLI'
+        }
+        await update($, cloudFetch, () => ({ running: false, error }))
+        await refresh(true)
+      })().finally(() => {
+        fetching = null
+      })
+      return fetching
     }
 
     loadCommit = async sha => {
@@ -341,7 +369,9 @@ export const register: Register = on => {
     if (!(await read($, status)).store) return { text: await summary() }
     const opened = await $.ui.open({ id: PANE_ID, title: 'memoir', focus: true })
     if (!opened.isPlaced) return { text: `${await summary()}\n\n(widen the terminal to show the memoir pane)` }
-    void refresh(true)
+    // With a cloud remote linked, opening the pane brings the cloud line up to date; without one, no network.
+    if ((await read($, status)).cloud) void fetchNow()
+    else void refresh(true)
     return { text: 'memoir pane opened.' }
   }).catch(($, e, next) => next(e))
 
@@ -365,12 +395,14 @@ export const register: Register = on => {
       selected: await read($, selected),
       selectedBranch: await read($, selectedBranch),
       allBranches: await read($, allBranches),
+      diffOnly: await read($, diffOnly),
       branches: await read($, branchList),
       armed: await read($, armed),
       merge: await read($, merge),
       pull: await read($, pull),
       commit: await read($, commit),
       commitDetail: await read($, commitDetail),
+      fetch: await read($, cloudFetch),
       showTaxonomy: await read($, showTaxonomy),
       expanded: await read($, expanded),
       actions: {
@@ -383,6 +415,7 @@ export const register: Register = on => {
           await update($, selectedBranch, () => (key === null ? null : branch))
           await update($, selected, () => key)
         },
+        toggleDiffOnly: () => update($, diffOnly, v => !v),
         toggleAllBranches: async () => {
           await update($, allBranches, v => !v)
           await refresh(true)
@@ -421,6 +454,7 @@ export const register: Register = on => {
         toggleGroup: name =>
           update($, expanded, names => (names.includes(name) ? names.filter(n => n !== name) : [...names, name])),
         refresh: () => refresh(true),
+        fetch: () => fetchNow(),
       },
     }),
   )
