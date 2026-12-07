@@ -1195,7 +1195,9 @@ class SyncService(BaseService):
         """Download ``wanted`` through ``chunks/fetch``, ``FETCH_BATCH`` hashes
         per request and ``FETCH_WORKERS`` requests in flight. Hashes the server
         held back are asked for again; any it no longer holds fail the fetch,
-        as a 404 on the per-chunk route would."""
+        as a 404 on the per-chunk route would. A response must account for
+        every hash asked (sent, missing or held back): one it leaves out fails
+        the fetch rather than leaving the store silently short."""
         missing: list[str] = []
         lock = threading.Lock()
 
@@ -1203,6 +1205,13 @@ class SyncService(BaseService):
             pending = batch
             while pending:
                 got, gone, more = client.fetch_chunks(address, pending)
+                unaccounted = set(pending) - got.keys() - set(gone) - set(more)
+                if unaccounted:
+                    raise CloudError(
+                        f"malformed chunk fetch response: {len(unaccounted)} "
+                        f"chunk(s) asked for were not accounted for (first: "
+                        f"{min(unaccounted)[:12]}…); retry later"
+                    )
                 for chunk_hash, data in got.items():
                     write(chunk_hash, data)
                 landed(len(got))

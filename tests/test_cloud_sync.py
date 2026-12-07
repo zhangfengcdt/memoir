@@ -1112,6 +1112,22 @@ class TestBatchFetch:
         _invoke(runner, ["-s", str(dest), "fetch"], env=env)
         self._check_complete(cloud, dest)
 
+    def test_a_chunk_the_response_leaves_out_fails_the_fetch(
+        self, runner, pushed, cloud, env, tmp_root
+    ):
+        dropped = sorted(cloud.state.chunks_for(HANDLE, "demo"))[0]
+        cloud.state.fetch_dropped = {dropped}
+        dest = _fresh_desktop(runner, env, tmp_root)
+        res = runner.invoke(cli, ["-s", str(dest), "fetch"], env=env)
+        assert res.exit_code == 1
+        assert "not accounted for" in res.output
+        assert dropped[:12] in res.output
+        assert not (dest / ".git/prolly/nodes/files" / dropped).exists()
+        # a later fetch against a well-behaved server completes the store
+        cloud.state.fetch_dropped = set()
+        _invoke(runner, ["-s", str(dest), "fetch"], env=env)
+        self._check_complete(cloud, dest)
+
     def test_progress_reports_every_chunk(
         self, runner, pushed, cloud, env, tmp_root, monkeypatch
     ):

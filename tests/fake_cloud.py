@@ -103,11 +103,14 @@ class FakeCloudState:
     # Batch download: `advertise_fetch=False` is an older server (per-chunk
     # GETs only); `fetch_route=False` advertises but answers 404 (a newer
     # gateway in front of an older sync service); `fetch_max_chunks` holds
-    # the rest back as `more`; `fetch_lost` hashes are listed but unreadable.
+    # the rest back as `more`; `fetch_lost` hashes are listed but unreadable;
+    # `fetch_dropped` hashes are left out of the response entirely (a server
+    # bug: neither sent, missing nor more).
     advertise_fetch: bool = True
     fetch_route: bool = True
     fetch_max_chunks: int | None = None
     fetch_lost: set[str] = field(default_factory=set)
+    fetch_dropped: set[str] = field(default_factory=set)
     fetch_calls: int = 0
     # Device login (`memoir login`, issue #168): polls answer "pending" this
     # many times, then `login_outcome` ("approved" | "denied" | "expired").
@@ -644,6 +647,8 @@ class _Handler(BaseHTTPRequestHandler):
         more: list[str] = []
         sent = 0
         for i, h in enumerate(hashes):
+            if h in self.state.fetch_dropped:
+                continue
             data = store_chunks.get(h)
             if data is None or h in self.state.fetch_lost:
                 missing.append(h)
