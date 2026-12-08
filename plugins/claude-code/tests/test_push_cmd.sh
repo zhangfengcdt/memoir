@@ -73,4 +73,37 @@ assert d["error"], d
 ' || fail "push without a remote"
 pass "reports the CLI error instead of failing silently"
 
+echo "login-start:"
+# A stand-in memoir for the login only: it prints what `memoir login` prints and
+# records its arguments; everything else goes to the real CLI.
+FAKE=$(mktemp -d -t memoir-fake-cli.XXXXXX)
+REAL=$(command -v memoir)
+cat > "$FAKE/memoir" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" login "*)
+    echo "\$*" > "$FAKE/args"
+    echo "Open http://gw/cli/login and enter ABCD-EFGH"
+    echo "  (or go straight to http://gw/cli/login?code=ABCD-EFGH)"
+    echo "Waiting for approval in the browser…"
+    sleep 2 ;;
+  *) exec "$REAL" "\$@" ;;
+esac
+SH
+chmod +x "$FAKE/memoir"
+out=$(env -u SSH_CONNECTION PATH="$FAKE:$PATH" bash "$SCRIPT" login-start)
+echo "$out" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["started"] is True, d
+assert d["link"] == "http://gw/cli/login?code=ABCD-EFGH", d
+assert d["code"] == "ABCD-EFGH", d
+' || fail "login-start: $out"
+grep -q -- "--no-browser" "$FAKE/args" && fail "login-start passed --no-browser on a local machine"
+pass "gives the one-click link and lets the CLI open the browser"
+out=$(SSH_CONNECTION="1.2.3.4 22 5.6.7.8 22" PATH="$FAKE:$PATH" bash "$SCRIPT" login-start)
+grep -q -- "--no-browser" "$FAKE/args" || fail "login-start opened a browser over SSH"
+pass "over SSH it only prints the link"
+rm -rf "$FAKE"
+
 echo "all push-cmd.sh checks passed"
