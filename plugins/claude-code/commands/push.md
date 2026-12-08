@@ -19,14 +19,14 @@ Every call below is `bash "${CLAUDE_PLUGIN_ROOT}/scripts/push-cmd.sh" <subcomman
 
 ## Step 1 — Log in if needed
 
-If `logged_in` is false and `remote` is null, first ask with AskUserQuestion (header "Memoir cloud") how to proceed. This question is where the user's permission for an agent account is captured; never create one without it:
+If `logged_in` is false and `remote` is null, and the user's request already says to sign in with their own account (the prompt copied from the memoir cloud web page does), skip the question below and go straight to the browser login. Otherwise first ask with AskUserQuestion (header "Memoir cloud") how to proceed. This question is where the user's permission for an agent account is captured; never create one without it:
 
 - `Create an agent account for this repo (Recommended)` — "No login is needed. The cloud provisions a throwaway account that owns one store for this repo; the token stays with this repo's memoir store. The store is capped (5 branches, 2,000 memories per branch) and deleted after 30 idle days; `memoir claim` later moves it into your own account." On yes, run `login-agent`. On `logged_in` false in its answer, report its `error` and fall through to the browser login below. Otherwise report `agent account <handle> owns <address> (capped at <limits.branches> branches, <limits.keys> memories per branch; deleted after <idle_days> idle days — `memoir claim` moves it to your account)`, treat the store as linked, and go to Step 3.
 - `Sign in with my own account` — the browser login below.
 
 Browser login (also when `logged_in` is false but `remote` is set):
 
-1. Run `login-start`. If `started` is true, tell the user: "Open <link> and enter <code> to approve this machine", then run `login-wait 240` (one Bash call; it returns as soon as the approval lands).
+1. Run `login-start`. If `started` is true, tell the user: "Opening <link> in your browser (click it if nothing opens). Check it shows <code>, then click **Authorize**." Then run `login-wait 240` (one Bash call; it returns as soon as the approval lands).
 2. If `started` is false, or `login-wait` reports `logged_in: false`: ask with AskUserQuestion (header "Memoir login") whether to paste an API key. On yes, ask for the key (they may paste it as the Other text), then run `login-key` with the key on stdin: `printf '%s' '<key>' | bash … login-key`. Never repeat the key back.
 3. Still not logged in: reply `[mode=error]` with "Not logged in to memoir cloud; run `memoir login` in a terminal." Stop.
 

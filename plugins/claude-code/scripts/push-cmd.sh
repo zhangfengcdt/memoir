@@ -6,8 +6,9 @@
 #   plan                 — store, gateway, login, remote link, and the branches
 #                          to push (main first, then by last commit, newest
 #                          first; merged-into-main and cloud/* left out)
-#   login-start          — begin a browser approval (`memoir login --no-browser`)
-#                          in the background; prints the link and code
+#   login-start          — begin a browser approval (`memoir login`) in the
+#                          background, opening the browser unless over SSH;
+#                          prints the one-click link (code included) and code
 #   login-wait [secs]    — wait until the gateway has a saved login (default 240 s)
 #   login-key            — read an API key from stdin and save it (`login --with-key`)
 #   login-agent          — no account on this machine: provision an agent
@@ -181,21 +182,26 @@ PY
     gateway=$(gateway_for)
     out="$MEMOIR_STORE_PATH/.git/plugin-login.out"
     : > "$out"
-    args=(login --no-browser)
+    # The CLI opens the one-click link itself; over SSH a browser would open on
+    # the far machine (or not at all), so there it only prints the link.
+    args=(login)
+    [ -n "${SSH_CONNECTION:-}" ] && args+=(--no-browser)
     [ -n "$gateway" ] && args+=(--url "$gateway")
     ( "${MEMOIR_CMD_ARGV[@]}" "${args[@]}" > "$out" 2>&1 ) &
     pid=$!
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      grep -q "enter" "$out" 2>/dev/null && break
+      grep -q "go straight to\|Waiting for approval" "$out" 2>/dev/null && break
       sleep 1
     done
     python3 - "$out" "$pid" "$gateway" <<'PY'
 import json, re, sys
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 m = re.search(r"Open (\S+) and enter (\S+)", text)
+# The CLI also prints a link with the code filled in: one click instead of typing it.
+direct = re.search(r"go straight to (\S+?)\)", text)
 print(json.dumps({
     "started": bool(m),
-    "link": m.group(1) if m else None,
+    "link": (direct.group(1) if direct else m.group(1)) if m else None,
     "code": m.group(2) if m else None,
     "pid": int(sys.argv[2]),
     "gateway": sys.argv[3] or None,
