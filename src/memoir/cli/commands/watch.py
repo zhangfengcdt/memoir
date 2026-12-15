@@ -11,6 +11,7 @@ Commands:
 """
 
 import asyncio
+import sys
 
 import click
 
@@ -100,6 +101,8 @@ def watch_add(ctx: MemoirContext, path: str, namespace: str, model: str | None):
 
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_ERROR)
         return
 
     if not result.success:
@@ -143,6 +146,8 @@ def watch_list(ctx: MemoirContext):
     result = WatchService(ctx.store_path).list()
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_ERROR)
         return
     if not result.success:
         ctx.error(result.error or "watch list failed", EXIT_ERROR)
@@ -263,6 +268,8 @@ def watch_remove(ctx: MemoirContext, path: str, purge: bool):
     result = WatchService(ctx.store_path).remove(path)
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_NOT_FOUND)
         return
     if not result.success:
         ctx.error(result.error or "watch remove failed", EXIT_NOT_FOUND)
@@ -284,6 +291,8 @@ def watch_status(ctx: MemoirContext, path: str):
     result = WatchService(ctx.store_path).status(path)
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_NOT_FOUND)
         return
     if not result.success:
         ctx.error(result.error or "watch status failed", EXIT_NOT_FOUND)

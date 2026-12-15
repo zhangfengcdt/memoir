@@ -59,7 +59,7 @@ if [ "${MEMOIR_NO_METRICS:-}" != "1" ]; then
     fi
     MKEY="metrics.turn.${BRANCH_RAW}"
     PREV=$(memoir_json get "$MKEY" 2>/dev/null \
-      | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null)
+      | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null || true)
     MERGED=$(python3 "$SCRIPT_DIR/merge-metrics.py" "$PREV" "$DELTA" 2>/dev/null || true)
     if [ -n "$MERGED" ]; then
       memoir_json remember "$MERGED" -p "$MKEY" --replace >/dev/null 2>&1 || true
@@ -189,7 +189,7 @@ sys.stdout.write(summary[:1000])
           # for free-text memory writes), so the hook owns the append at this
           # level (mirrors merge-metrics for metrics.turn).
           PREV_CC=$(memoir_json get "$CCKEY" 2>/dev/null \
-            | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null)
+            | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null || true)
           FILE_PATHS=$(printf '%s' "$EDITS_JSON" | python3 -c "
 import json, sys
 try:

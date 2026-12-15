@@ -7,6 +7,8 @@ on top of prollytree's text-index API, and is currently populated only by
 ``memoir watch``.
 """
 
+import sys
+
 import click
 
 from memoir.cli.main import (
@@ -81,6 +83,8 @@ def search(
 
     if ctx.json_output:
         ctx.output(result.to_dict())
+        if not result.success:
+            sys.exit(EXIT_ERROR)
         return
 
     if not result.success:
