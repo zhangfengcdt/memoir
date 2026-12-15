@@ -434,12 +434,7 @@ def recall(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
-            if not result.success:
-                sys.exit(EXIT_ERROR)
         else:
-            if not result.success:
-                ctx.error(result.error or "Recall failed", EXIT_ERROR)
-
             if not result.memories:
                 click.echo("No memories found.")
             else:

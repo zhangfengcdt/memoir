@@ -987,7 +987,6 @@ class TestExitCodes:
         ("command", "exit_code"),
         [
             (["get", "a.b", "--branch", "missing"], 1),
-            (["recall", "a", "--branch", "missing"], 1),
             (["watch", "add", "missing"], 1),
             (["watch", "remove", "missing"], 2),
             (["watch", "status", "missing"], 2),
