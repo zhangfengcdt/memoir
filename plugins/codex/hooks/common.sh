@@ -145,6 +145,45 @@ memoir_plain() {
     && "${MEMOIR_CMD_ARGV[@]}" -s "$MEMOIR_STORE_PATH" "$@" ) 2>/dev/null
 }
 
+# memoir_get_content <key>
+# Print the string stored under <key>, for read-merge-write hooks that replace
+# the key afterwards. Tells "nothing there yet" apart from "could not read":
+#   exit 0, empty output   the key is missing, or the memoir branch does not
+#                          exist yet, so starting from empty history is safe
+#   exit 0, content        the stored string
+#   exit 1                 any other failure (command failed, unparseable
+#                          output, other error); the caller must skip the write
+#                          or it would replace the saved data with a fresh copy
+memoir_get_content() {
+  local out
+  out=$(memoir_json get "$1") || true
+  printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not isinstance(d, dict):
+    sys.exit(1)
+if d.get("success") is False:
+    err = str(d.get("error") or "")
+    sys.exit(0 if err.startswith("Branch ") and "does not exist" in err else 1)
+items = d.get("items")
+if d.get("success") is not True or not isinstance(items, list) or not items:
+    sys.exit(1)
+item = items[0]
+if not isinstance(item, dict):
+    sys.exit(1)
+if item.get("found") is False:
+    sys.exit(0)
+value = item.get("value")
+content = value.get("content") if isinstance(value, dict) else None
+if not isinstance(content, str):
+    sys.exit(1)
+print(content)
+' 2>/dev/null
+}
+
 # code_git_branch — current git branch of the user's project repo (not memoir's
 # internal store). Used to disambiguate memoir's memory branch from the code
 # branch in status lines: "memory:main · code:feature-x".

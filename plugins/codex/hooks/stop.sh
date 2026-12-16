@@ -58,10 +58,12 @@ if [ "${MEMOIR_NO_METRICS:-}" != "1" ]; then
       BRANCH_RAW="unknown"
     fi
     MKEY="metrics.turn.${BRANCH_RAW}"
-    PREV=$(memoir_json get "$MKEY" 2>/dev/null \
-      | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null || true)
+    # A missing key or branch starts from empty history. Any other failed read
+    # skips the write: replacing would overwrite the saved totals.
+    PREV_OK=1
+    PREV=$(memoir_get_content "$MKEY") || PREV_OK=0
     MERGED=$(python3 "$SCRIPT_DIR/merge-metrics.py" "$PREV" "$DELTA" 2>/dev/null || true)
-    if [ -n "$MERGED" ]; then
+    if [ "$PREV_OK" = "1" ] && [ -n "$MERGED" ]; then
       memoir_json remember "$MERGED" -p "$MKEY" --replace >/dev/null 2>&1 || true
     fi
   fi
@@ -169,8 +171,9 @@ sys.stdout.write(summary[:1000])
           # restores clobber semantics (default -p appends an [update] paragraph
           # for free-text memory writes), so the hook owns the append at this
           # level (mirrors merge-metrics for metrics.turn).
-          PREV_CC=$(memoir_json get "$CCKEY" 2>/dev/null \
-            | python3 -c "import json,sys; d=json.loads(sys.stdin.read() or '{}'); items=d.get('items') or [{}]; v=items[0].get('value') or {}; c=v.get('content'); print(c if isinstance(c,str) else '')" 2>/dev/null || true)
+          # Same rule as metrics.turn: only a missing key or branch starts empty.
+          PREV_CC_OK=1
+          PREV_CC=$(memoir_get_content "$CCKEY") || PREV_CC_OK=0
           FILE_PATHS=$(printf '%s' "$EDITS_JSON" | python3 -c "
 import json, sys
 try:
@@ -229,7 +232,7 @@ if len(acc['entries']) > max_entries:
     acc['entries'] = acc['entries'][-max_entries:]
 print(json.dumps(acc))
 " 2>/dev/null || true)
-          if [ -n "$MERGED_CC" ]; then
+          if [ "$PREV_CC_OK" = "1" ] && [ -n "$MERGED_CC" ]; then
             memoir_json remember "$MERGED_CC" -p "$CCKEY" --replace >/dev/null 2>&1 || true
           fi
         fi
