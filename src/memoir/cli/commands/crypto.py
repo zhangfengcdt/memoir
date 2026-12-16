@@ -5,6 +5,8 @@ Cryptographic commands for memoir CLI.
 Commands: proof, verify, blame
 """
 
+import sys
+
 import click
 
 from memoir.cli.main import (
@@ -47,6 +49,9 @@ def proof(ctx: MemoirContext, key: str, namespace: str, output_file: str):
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success:
+                not_found = "not found" in (result.error or "").lower()
+                sys.exit(EXIT_NOT_FOUND if not_found else EXIT_ERROR)
         else:
             if result.success:
                 ctx.success(f"Generated proof for {result.full_key}")
@@ -145,6 +150,8 @@ def verify(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success:
+                sys.exit(EXIT_ERROR)
         else:
             if result.success:
                 if result.valid:

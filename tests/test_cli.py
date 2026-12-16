@@ -14,6 +14,16 @@ import pytest
 from click.testing import CliRunner
 
 from memoir.cli.main import cli
+from memoir.services.crypto_service import CryptoService
+from memoir.services.memory_service import MemoryService
+from memoir.services.models import (
+    DeleteResult,
+    ProofResult,
+    SearchResult,
+    WatchListResult,
+)
+from memoir.services.search_service import SearchService
+from memoir.services.watch_service import WatchService
 
 
 @pytest.fixture
@@ -971,6 +981,102 @@ class TestExitCodes:
         # Invalid command
         result = runner.invoke(cli, ["-s", initialized_store, "invalid-command"])
         assert result.exit_code != 0
+
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    @pytest.mark.parametrize(
+        ("command", "exit_code"),
+        [
+            (["get", "a.b", "--branch", "missing"], 1),
+            (["watch", "add", "missing"], 1),
+            (["watch", "remove", "missing"], 2),
+            (["watch", "status", "missing"], 2),
+            (["verify", "a.b", "--proof", "cHJvb2Y="], 1),
+        ],
+    )
+    def test_failed_command_exit_code(
+        self,
+        runner,
+        initialized_store,
+        tmp_path,
+        monkeypatch,
+        json_flag,
+        command,
+        exit_code,
+    ):
+        """Test failures exit non-zero with and without --json."""
+        monkeypatch.chdir(tmp_path)  # "missing" is a path for the watch commands
+        result = runner.invoke(cli, [*json_flag, "-s", initialized_store, *command])
+        assert result.exit_code == exit_code
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    @pytest.mark.parametrize(
+        ("command", "service", "method", "failure"),
+        [
+            (
+                ["search", "a"],
+                SearchService,
+                "search",
+                SearchResult(success=False, query="a", error="boom"),
+            ),
+            (
+                ["watch", "list"],
+                WatchService,
+                "list",
+                WatchListResult(success=False, error="boom"),
+            ),
+            (
+                ["proof", "a.b"],
+                CryptoService,
+                "generate_proof",
+                ProofResult(
+                    success=False,
+                    key="a.b",
+                    namespace="default",
+                    full_key="default:a.b",
+                    proof_b64="",
+                    error="boom",
+                ),
+            ),
+        ],
+    )
+    def test_failed_service_result_exit_code(
+        self,
+        runner,
+        initialized_store,
+        monkeypatch,
+        json_flag,
+        command,
+        service,
+        method,
+        failure,
+    ):
+        """Test a failed service result exits 1 with and without --json."""
+        monkeypatch.setattr(service, method, lambda *args, **kwargs: failure)
+        result = runner.invoke(cli, [*json_flag, "-s", initialized_store, *command])
+        assert result.exit_code == 1
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
+
+    @pytest.mark.parametrize("json_flag", [["--json"], []])
+    def test_forget_failure_exit_code(
+        self, runner, initialized_store, monkeypatch, json_flag
+    ):
+        """Test a failed delete exits 1 with and without --json."""
+
+        async def fake_forget(self, key, namespace="default"):
+            return DeleteResult(
+                success=False, key=key, namespace=namespace, error="boom"
+            )
+
+        monkeypatch.setattr(MemoryService, "forget", fake_forget)
+        result = runner.invoke(
+            cli, [*json_flag, "-s", initialized_store, "forget", "a.b", "--force"]
+        )
+        assert result.exit_code == 1
+        if json_flag:
+            assert json.loads(result.stdout)["success"] is False
 
 
 class TestPerCallBranchRouting:

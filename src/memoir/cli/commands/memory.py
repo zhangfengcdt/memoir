@@ -520,6 +520,8 @@ def get_memory(ctx: MemoirContext, keys: tuple, namespace: str, branch: str | No
 
         if ctx.json_output:
             ctx.output(result.to_dict())
+            if not result.success:
+                sys.exit(EXIT_ERROR)
             return
 
         if not result.success:
@@ -620,8 +622,9 @@ def forget(
 
         if ctx.json_output:
             ctx.output(result.to_dict())
-            if not result.success and "not found" in (result.error or "").lower():
-                sys.exit(EXIT_NOT_FOUND)
+            if not result.success:
+                not_found = "not found" in (result.error or "").lower()
+                sys.exit(EXIT_NOT_FOUND if not_found else EXIT_ERROR)
         else:
             if result.success:
                 ctx.success(f"Deleted: {result.key}")
