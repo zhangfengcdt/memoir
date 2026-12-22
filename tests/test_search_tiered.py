@@ -277,3 +277,77 @@ class TestTieredHelpers:
             "preferences.coding": 1,
             "preferences.tools": 1,
         }
+
+
+class TestTieredEdgeCases:
+    """Regression tests for exact-depth keys, literal prefixes, and person_filter."""
+
+    @pytest.mark.asyncio
+    async def test_tiered_matches_exact_depth_l1_and_l2_keys(self, temp_store):
+        """1-segment keys at L1 and 2-segment keys under wide L1s must not be dropped."""
+        paths = ["notes", "preferences.overview"] + [
+            f"preferences.cat{i // 10}.item{i}" for i in range(42)
+        ]
+        _populate(temp_store, paths)
+
+        # 1-segment key picked at L1
+        llm_l1 = MagicMock()
+        llm_l1.ainvoke = AsyncMock(
+            side_effect=[
+                _canned_llm_response("notes"),
+                _canned_llm_response("notes"),
+            ]
+        )
+        engine_l1 = IntelligentSearchEngine(llm=llm_l1, store=temp_store)
+        res_l1 = await engine_l1.search(
+            "top-level notes?", namespace="default", limit=5, mode="tiered"
+        )
+        assert [r.path for r in res_l1] == ["notes"]
+
+        # 2-segment key picked at L2 under an oversized (>40) L1 branch
+        llm_l2 = MagicMock()
+        llm_l2.ainvoke = AsyncMock(
+            side_effect=[
+                _canned_llm_response("preferences"),
+                _canned_llm_response("preferences.overview"),
+                _canned_llm_response("preferences.overview"),
+            ]
+        )
+        engine_l2 = IntelligentSearchEngine(llm=llm_l2, store=temp_store)
+        res_l2 = await engine_l2.search(
+            "overview?", namespace="default", limit=5, mode="tiered"
+        )
+        assert [r.path for r in res_l2] == ["preferences.overview"]
+
+    @pytest.mark.asyncio
+    async def test_tiered_handles_glob_metacharacters_in_prefix(self, temp_store):
+        """Literal prefixes containing '[' or ']' must not be interpreted as globs."""
+        paths = ["[draft].plan", "preferences.coding.style"]
+        _populate(temp_store, paths)
+
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(
+            side_effect=[
+                _canned_llm_response("[draft]"),
+                _canned_llm_response("[draft].plan"),
+            ]
+        )
+        engine = IntelligentSearchEngine(llm=mock_llm, store=temp_store)
+        results = await engine.search(
+            "draft plan?", namespace="default", limit=5, mode="tiered"
+        )
+        assert [r.path for r in results] == ["[draft].plan"]
+
+    @pytest.mark.asyncio
+    async def test_person_filter_empty_early_exit_records_metadata(self, temp_store):
+        """When person_filter filters out all memories, early-exit metadata keeps person_filter."""
+        _populate(temp_store, ["alice.preferences.editor"])
+
+        mock_llm = MagicMock()
+        engine = IntelligentSearchEngine(llm=mock_llm, store=temp_store)
+        results = await engine.search(
+            "editor?", namespace="default", person_filter="bob"
+        )
+        assert len(results) == 1
+        assert results[0].metadata["is_timing_only"] is True
+        assert results[0].metadata["person_filter"] == "bob"
