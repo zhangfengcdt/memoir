@@ -40,6 +40,12 @@ def _filter_keys(keys: list[str], pattern: str | None) -> list[str]:
     return [k for k in keys if fnmatch.fnmatch(k, pattern)]
 
 
+def _match_prefix(keys: list[str], prefix: str) -> list[str]:
+    """Return keys equal to ``prefix`` or nested beneath ``prefix.``."""
+    dotted = f"{prefix}."
+    return [k for k in keys if k == prefix or k.startswith(dotted)]
+
+
 def _group_by_depth(keys: list[str], n: int) -> dict[str, int]:
     """Group keys by first N dot-separated segments; return {prefix: count}."""
     counts: dict[str, int] = {}
@@ -326,7 +332,12 @@ SEARCH INSTRUCTIONS:
                 return []
 
             if not all_memories:
-                logger.info(f"No memories found in namespace {namespace}")
+                if person_filter:
+                    logger.info(
+                        f"No memories found for person '{person_filter}' in namespace {namespace}"
+                    )
+                else:
+                    logger.info(f"No memories found in namespace {namespace}")
                 # Return timing-only result for early exit
                 step_timings["step1_path_discovery"] = round(
                     time.time() - step1_start, 3
@@ -335,36 +346,17 @@ SEARCH INSTRUCTIONS:
                 step_timings["step3_memory_retrieval"] = 0.0
                 step_timings["total_search"] = round(time.time() - search_start, 3)
 
-                dummy_result = IntelligentSearchResult(
-                    path="",
-                    content="",
-                    metadata={"step_timings": step_timings, "is_timing_only": True},
-                    relevance_score=0.0,
-                    namespace="",
-                )
-                return [dummy_result]
-
-            # Check if person filtering resulted in no memories
-            if not all_memories and person_filter:
-                logger.info(
-                    f"No memories found for person '{person_filter}' in namespace {namespace}"
-                )
-                # Return timing-only result for early exit
-                step_timings["step1_path_discovery"] = round(
-                    time.time() - step1_start, 3
-                )
-                step_timings["step2_path_selection"] = 0.0
-                step_timings["step3_memory_retrieval"] = 0.0
-                step_timings["total_search"] = round(time.time() - search_start, 3)
+                metadata: dict[str, Any] = {
+                    "step_timings": step_timings,
+                    "is_timing_only": True,
+                }
+                if person_filter:
+                    metadata["person_filter"] = person_filter
 
                 dummy_result = IntelligentSearchResult(
                     path="",
                     content="",
-                    metadata={
-                        "step_timings": step_timings,
-                        "is_timing_only": True,
-                        "person_filter": person_filter,
-                    },
+                    metadata=metadata,
                     relevance_score=0.0,
                     namespace="",
                 )
@@ -577,7 +569,7 @@ SEARCH INSTRUCTIONS:
         descended_paths: list[str] = []
         oversized_l1: dict[str, list[str]] = {}
         for l1 in picked_l1:
-            scoped = _filter_keys(all_paths, f"{l1}.*")
+            scoped = _match_prefix(all_paths, l1)
             if len(scoped) > L2_ESCALATION_THRESHOLD:
                 oversized_l1[l1] = scoped
             else:
@@ -605,7 +597,7 @@ SEARCH INSTRUCTIONS:
                         f"falling back to top-N by count: {picked_l2}"
                     )
                 for l2_prefix in picked_l2:
-                    descended_paths.extend(_filter_keys(scoped, f"{l2_prefix}.*"))
+                    descended_paths.extend(_match_prefix(scoped, l2_prefix))
             step_timings["l2_pick_llm"] = round(time.time() - step_l2_llm, 3)
 
         # Step 2e: Key pick (LLM call #2) — choose exact keys from descended set.
