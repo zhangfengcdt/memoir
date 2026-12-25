@@ -6,6 +6,7 @@ Skipped entirely when the optional ``mcp`` SDK isn't installed.
 """
 
 import asyncio
+import json
 import os
 import subprocess
 
@@ -65,6 +66,55 @@ def test_recall_llm_free_ranks_by_query(store):
 def test_status_and_branches(store):
     assert S.status(store)["branch"] == "main"
     assert "main" in S.branches(store)["branches"]
+
+
+def _checkout_payload(srv, target: str, create: bool = False) -> dict:
+    result = asyncio.run(
+        srv.call_tool("memoir_checkout", {"target": target, "create": create})
+    )
+    block = result[0]
+    text = block.text if hasattr(block, "text") else block["text"]
+    return json.loads(text)
+
+
+def test_mcp_checkout_existing_branch(store):
+    from memoir.services.branch_service import BranchService
+
+    service = BranchService(store)
+    assert service.checkout("feature/existing", create_if_missing=True).success
+    assert service.checkout("main").success
+
+    srv = S.build_server(store)
+    payload = _checkout_payload(srv, "feature/existing", create=False)
+
+    assert payload["success"] is True
+    assert payload["branch"] == "feature/existing"
+    assert payload["current_branch"] == "feature/existing"
+    assert payload["error"] is None
+    assert S.branches(store)["current"] == "feature/existing"
+
+
+def test_mcp_checkout_creates_missing_branch(store):
+    srv = S.build_server(store)
+    payload = _checkout_payload(srv, "feature/new", create=True)
+
+    assert payload["success"] is True
+    assert payload["branch"] == "feature/new"
+    assert payload["current_branch"] == "feature/new"
+    assert payload["error"] is None
+    info = S.branches(store)
+    assert "feature/new" in info["branches"]
+    assert info["current"] == "feature/new"
+
+
+def test_mcp_checkout_missing_branch_reports_error(store):
+    srv = S.build_server(store)
+    payload = _checkout_payload(srv, "missing/branch", create=False)
+
+    assert payload["success"] is False
+    assert payload["current_branch"] == ""
+    assert "not found" in (payload["error"] or "").lower()
+    assert S.branches(store)["current"] == "main"
 
 
 def test_forget_removes_fact(store):

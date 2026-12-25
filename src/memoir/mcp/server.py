@@ -347,13 +347,11 @@ def branches(store_path: str) -> dict:
 
 
 def checkout(store_path: str, target: str, create: bool = False) -> dict:
-    result = _branch_service(store_path).checkout(target, create=create)
-    return {
-        "success": result.success,
-        "branch": result.branch,
-        "commit": result.commit,
-        "created": result.created,
-    }
+    """Switch to ``target``, creating it when ``create`` is true."""
+    result = _branch_service(store_path).checkout(target, create_if_missing=create)
+    payload = result.to_dict()
+    payload["branch"] = result.current_branch
+    return payload
 
 
 def commits(store_path: str, limit: int = 10) -> dict:
